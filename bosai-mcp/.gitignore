@@ -1,0 +1,5 @@
+.venv/
+__pycache__/
+.pytest_cache/
+# 実家の座標などはここに書く（コミットしない）
+.env
