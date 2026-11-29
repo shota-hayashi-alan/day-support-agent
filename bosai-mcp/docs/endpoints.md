@@ -77,7 +77,20 @@ bosai JSON は非公式・仕様書なし。予告なく変わる前提で、パ
 - `targetTimes_N1.json`: 実況。`basetime == validtime`、5分刻み
 - `targetTimes_N2.json`: 予測。同じ `basetime` に対し `validtime` が +5〜+60分
 - 要素は `hrpns`（と `hrpns_nd`）
-- タイルは WebMercator の XYZ。z=10 で 1px ≒ 150m 程度
+- タイルは WebMercator の XYZ。**実在する最大ズームは 10**（`bosai/nowc/table/nowc.properties__*.xml` の `maxNativeZoom`）。z=10 で 1px ≒ 150m
+- PNG はパレット形式。パレット = 透明2色 + 下の8色
+- 凡例は `bosai/nowc/images/legend_jp_normal_hrpns.svg`
+
+| 色 (RGB) | mm/h |
+|---|---|
+| 242,242,255 | 0〜1 |
+| 160,210,255 | 1〜5 |
+| 33,140,255 | 5〜10 |
+| 0,65,255 | 10〜20 |
+| 255,245,0（タイルでは 250,245,0） | 20〜30 |
+| 255,153,0 | 30〜50 |
+| 255,40,0 | 50〜80 |
+| 180,0,104 | 80〜 |
 
 ## 地震
 

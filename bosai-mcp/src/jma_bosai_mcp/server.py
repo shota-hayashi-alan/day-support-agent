@@ -1,10 +1,12 @@
 """MCP サーバー本体（stdio）。"""
 from __future__ import annotations
 
+import os
+
 from mcp.server.mcpserver import MCPServer
 
-from . import forecast, quakes, warnings
-from .http import FetchError, fetch_json
+from . import forecast, nowcast, quakes, warnings
+from .http import FetchError, fetch_bytes, fetch_json
 
 ATTRIBUTION = "出典: 気象庁"
 
@@ -49,9 +51,30 @@ def get_warnings(city: str = "2121200") -> str:
 
 
 @mcp.tool()
-def get_rain_nowcast(lat: float | None = None, lon: float | None = None) -> str:
-    """地点の降水強度(mm/h)を現在〜60分先まで返す。lat/lon 省略時は環境変数 HOME_LAT/HOME_LON。"""
-    return _unavailable("雨雲の情報", NotImplementedError("未実装"))
+def get_rain_nowcast(lat: float | None = None, lon: float | None = None, step_minutes: int = 10) -> str:
+    """地点の降水強度(mm/h)を現在〜60分先まで返す（高解像度降水ナウキャスト）。
+
+    lat/lon 省略時は環境変数 HOME_LAT / HOME_LON。step_minutes は表示間隔（5 か 10 など）。
+    """
+    if lat is None or lon is None:
+        try:
+            lat, lon = float(os.environ["HOME_LAT"]), float(os.environ["HOME_LON"])
+        except (KeyError, ValueError):
+            return "地点が指定されていません。lat/lon を渡すか、環境変数 HOME_LAT / HOME_LON を設定してください。"
+    if not (20 <= lat <= 46 and 122 <= lon <= 154):
+        return f"日本の範囲外の地点です（lat={lat}, lon={lon}）。"
+    try:
+        n1 = fetch_json(nowcast.TIMES_N1, ttl=60)
+        n2 = fetch_json(nowcast.TIMES_N2, ttl=60)
+        tx, ty, px, py = nowcast.tile_pixel(lat, lon)
+        rows = []
+        for base, valid in nowcast.frames(n1, n2):
+            url = nowcast.TILE.format(basetime=base, validtime=valid, z=nowcast.ZOOM, x=tx, y=ty)
+            rows.append((valid, nowcast.pixel_level(fetch_bytes(url, ttl=600), px, py)))
+        text = nowcast.format_nowcast(rows, max(5, step_minutes))
+    except (*_PARSE_ERRORS, OSError) as e:  # OSError: PNG が壊れている等
+        return _unavailable("雨雲の情報", e)
+    return f"{text}\n{ATTRIBUTION}"
 
 
 @mcp.tool()
