@@ -1,41 +1,74 @@
-"""MCP サーバー本体（stdio）。各ツールの実装は次のステップで追加する。"""
+"""MCP サーバー本体（stdio）。"""
 from __future__ import annotations
 
 from mcp.server.mcpserver import MCPServer
 
-from .http import FetchError
+from . import forecast, quakes, warnings
+from .http import FetchError, fetch_json
 
 ATTRIBUTION = "出典: 気象庁"
 
 mcp = MCPServer("jma-bosai")
 
 
-def _unavailable(e: Exception) -> str:
-    return f"取得できませんでした（{e}）。\n{ATTRIBUTION}"
+def _unavailable(what: str, e: object) -> str:
+    return f"{what}を取得できませんでした（{e}）。推測値は返しません。\n{ATTRIBUTION}"
+
+
+# bosai JSON は非公式なので、構造が変わったときの KeyError 等もまとめて「取得できない」にする
+_PARSE_ERRORS = (FetchError, KeyError, IndexError, TypeError, ValueError)
 
 
 @mcp.tool()
-def get_forecast(office: str = "210000") -> str:
-    """府県予報区の3日・週間予報（天気、降水確率、気温）。office は府県予報区コード（岐阜県=210000）。"""
-    return _unavailable(NotImplementedError("未実装"))
+def get_forecast(office: str = "210000", area: str | None = None) -> str:
+    """府県予報区の3日・週間予報（天気、降水確率、気温）。
+
+    office: 府県予報区コード（岐阜県=210000）。
+    area: 一次細分区域コード（美濃地方=210010、飛騨地方=210020）。省略時は先頭の区域。
+    """
+    try:
+        data = fetch_json(forecast.URL.format(office=office), ttl=300)
+        text = forecast.format_forecast(data, area)
+    except _PARSE_ERRORS as e:
+        return _unavailable("天気予報", e)
+    return f"{text}\n{ATTRIBUTION}"
 
 
 @mcp.tool()
 def get_warnings(city: str = "2121200") -> str:
     """市町村単位の警報・注意報（2026年の新体系: 注意報/警報/危険警報/特別警報）。city は市町村コード（土岐市=2121200）。"""
-    return _unavailable(NotImplementedError("未実装"))
+    try:
+        area = fetch_json(warnings.AREA_URL, ttl=86400)
+        office, name = warnings.office_of(city, area)
+        reports = fetch_json(warnings.URL.format(office=office), ttl=120)
+        ws, latest = warnings.active_for(reports, city)
+        text = warnings.format_warnings(name, ws, latest)
+    except _PARSE_ERRORS as e:
+        return _unavailable("警報・注意報", e)
+    return f"{text}\n{ATTRIBUTION}"
 
 
 @mcp.tool()
 def get_rain_nowcast(lat: float | None = None, lon: float | None = None) -> str:
     """地点の降水強度(mm/h)を現在〜60分先まで返す。lat/lon 省略時は環境変数 HOME_LAT/HOME_LON。"""
-    return _unavailable(NotImplementedError("未実装"))
+    return _unavailable("雨雲の情報", NotImplementedError("未実装"))
 
 
 @mcp.tool()
 def get_recent_quakes(limit: int = 5) -> str:
-    """最近の地震（震度・震源・津波）。出典はP2P地震情報経由の気象庁発表。"""
-    return _unavailable(NotImplementedError("未実装"))
+    """最近の地震（発生時刻・震源・規模・最大震度・津波）。P2P地震情報が使えないときは気象庁の地震一覧で代替。"""
+    limit = max(1, min(limit, 20))
+    try:
+        # 同じ地震の続報が複数あるので多めに取ってまとめる
+        items = fetch_json(quakes.P2P_URL.format(limit=min(limit * 4, 100)), ttl=60)
+        return f"{quakes.format_p2p(items, limit)}\n出典: 気象庁（P2P地震情報経由）"
+    except _PARSE_ERRORS as p2p_err:
+        try:
+            items = fetch_json(quakes.JMA_URL, ttl=60)
+            text = quakes.format_jma_list(items, limit)
+        except _PARSE_ERRORS as e:
+            return _unavailable("地震情報", f"P2P: {p2p_err} / 気象庁: {e}")
+        return f"{text}\n{ATTRIBUTION}"
 
 
 def main() -> None:
