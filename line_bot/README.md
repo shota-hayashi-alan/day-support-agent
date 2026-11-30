@@ -1,0 +1,145 @@
+# 消防団LINE連絡 → Googleカレンダー登録Bot
+
+消防団のLINEグループに来た連絡を、自分専用のBotに**転送**すると、Claudeが内容を読み取ってGoogleカレンダーに登録します。
+
+- イベントの予定を作ります。説明欄には集合場所・スケジュール・持ち物・注意事項・元の連絡が入ります。
+- 参加可否の回答が必要なら、締切日に終日予定「【要返信】…」を作ります。回答方法は「LINEグループ『○○分団』の投票で回答」と書かれます。
+- 続報(持ち物追加・時間変更)は既存の予定を更新します。中止は【中止】、日程未定の延期は【延期・日程未定】を付けて残します。
+- 月間予定のように1通に複数のイベントがあっても、それぞれ登録します。数日続く活動は日ごとに分けて登録します。
+- 登録・更新のたびに、Botが内容をLINEで返信します。
+
+```
+自分のLINE ──転送──▶ Bot(LINE公式アカウント)
+                       │ Webhook
+                       ▼
+       受信Lambda(関数URL): 署名検証・本人確認・重複排除 → DynamoDBに一時保存
+                       │ 非同期起動
+                       ▼
+       処理Lambda(同時実行1): 10秒待ってまとめて処理
+         ├─ Claude: 連絡を構造化
+         ├─ DynamoDB: 既存イベントと照合・保存
+         ├─ Googleカレンダー: 予定と【要返信】予定を作成・更新
+         └─ LINEに結果を返信
+```
+
+設計書: [`docs/superpowers/specs/2026-11-30-line-shobodan-bot-design.md`](../docs/superpowers/specs/2026-11-30-line-shobodan-bot-design.md)
+
+## 費用の目安
+
+| 項目 | 目安 |
+|---|---|
+| AWS Lambda / DynamoDB / SSMパラメータストア(標準) | 無料枠内(0円) |
+| LINE Messaging API | 返信は無料。pushは失敗時の通知だけ(無料枠 月200通) |
+| Google Calendar API | 無料 |
+| Claude API(`claude-opus-5-5`) | 1通あたり数円。月数十通なら数十〜百数十円 |
+
+Claudeの費用をさらに下げたいときは、デプロイ時の `ClaudeModel` を `claude-sonnet-5-5` にします(精度は少し下がる可能性があります)。
+
+---
+
+## 初期設定
+
+必要なもの: AWSアカウント、LINEアカウント、Googleアカウント(既存の day-agent のカレンダー連携)、Anthropic APIキー、Mac に [AWS CLI](https://docs.aws.amazon.com/ja_jp/cli/latest/userguide/getting-started-install.html) と [AWS SAM CLI](https://docs.aws.amazon.com/ja_jp/serverless-application-model/latest/developerguide/install-sam-cli.html)。
+
+### 1. LINE公式アカウントとMessaging APIチャネルを作る
+1. [LINE Developers](https://developers.line.biz/console/) にLINEアカウントでログインし、プロバイダーを作成します(名前は何でも可)。
+2. 「Messaging API」チャネルを作成します。
+3. 「Messaging API設定」タブで以下を行います。
+   - **チャネルアクセストークン(長期)** を発行して控えます。
+   - **応答メッセージ** と **あいさつメッセージ** をオフにします(LINE Official Account Manager側の設定画面へのリンクがあります)。
+4. 「チャネル基本設定」タブで次の2つを控えます。
+   - **チャネルシークレット**
+   - **あなたのユーザーID**(`U` で始まる文字列。これが本人のuserIdです)
+5. 「Messaging API設定」のQRコードからBotを友だち追加します。
+
+### 2. Googleの認証情報を用意する
+既存の day-agent で `--sync-calendar` などを一度実行していれば、`data/token.json` があります。
+
+1. [Google Cloud Console](https://console.cloud.google.com/) →「APIとサービス」→「OAuth同意画面」を開き、公開ステータスを **「本番環境」** にします。
+   「テスト」のままだと、リフレッシュトークンが7日で失効し、Botがカレンダーに書き込めなくなります。
+   本番にしたら、`data/token.json` を一度削除して day-agent で再認証し、新しいトークンを作ってください。
+2. `data/token.json` の中から次の3つを控えます。
+   - `client_id`
+   - `client_secret`
+   - `refresh_token`
+   ```bash
+   python3 -c "import json;d=json.load(open('data/token.json'));print(d['client_id']);print(d['refresh_token'])"
+   ```
+
+### 3. Anthropic APIキーを作る
+[Claude Console](https://platform.claude.com/) でAPIキーを作成し、少額のクレジットを入れておきます。
+
+### 4. AWSに秘密情報を登録する(SSMパラメータストア)
+リージョンは東京(`ap-northeast-1`)を想定しています。値はシェルの履歴に残らないよう、`read -s` で入力します。
+```bash
+export AWS_REGION=ap-northeast-1
+for name in line/channel_secret line/access_token anthropic/api_key google/client_id google/client_secret google/refresh_token; do
+  read -rs -p "$name: " v; echo
+  aws ssm put-parameter --name "/shobodan-bot/$name" --type SecureString --value "$v" --overwrite
+done
+```
+
+### 5. デプロイする
+```bash
+cd line_bot
+sam build
+sam deploy --guided
+```
+`--guided` で聞かれる項目:
+- Stack Name: `shobodan-bot`
+- AWS Region: `ap-northeast-1`
+- `OwnerLineUserId`: 手順1-4の「あなたのユーザーID」
+- `LineGroupName`: 消防団のLINEグループ名(例 `○○分団`)
+- `CalendarId`: `primary` のまま(別のカレンダーに入れたいなら、そのカレンダーID)
+- `ClaudeModel`: `claude-opus-5-5` のまま
+- 「ReceiverFunction has no authentication. Is this okay?」には `y` で答えます。LINEの署名で検証しているので問題ありません。
+- それ以外は既定値のままで構いません。2回目以降は `sam build && sam deploy` だけで済みます。
+
+最後に表示される `WebhookUrl` を控えます。
+
+### 6. LINEにWebhook URLを設定する
+LINE Developers の「Messaging API設定」で次のように設定します。
+1. Webhook URL に `WebhookUrl` を入れて「検証」を押し、「成功」と出ることを確認します。
+2. 「Webhookの利用」をオンにします。
+
+### 7. 請求アラートを設定する(おすすめ)
+AWSコンソール →「Billing and Cost Management」→「予算(Budgets)」で予算を作ります。
+- 種類は「月次コスト予算」、金額は **1 USD(約100円)** にします。
+- 超えたらメールが来るように設定します。
+
+### 8. 試す
+1. 消防団グループの連絡を長押しして「転送」を選び、Botに送ります。
+2. 10秒ほどでBotから「📅 登録しました: …」と返信が来て、カレンダーに予定が入ります。
+3. 余裕があれば、次のことも一度試しておくと安心です。
+   - 続報を転送する
+   - 投票そのものを転送する(「テキストのみ対応です」と返ってくれば想定どおりです)
+   - 連絡を何件かまとめて転送する
+
+---
+
+## 使い方のコツ
+- **投票は転送できません。** 投票の告知文(「出欠を25日までに投票してください」など)を転送すると、締切を読み取ります。
+- 何件かまとめて転送しても、10秒以内に届いた分は1件の連絡として読み取ります。
+- 読み間違いがあったら、カレンダー上で直してください。ただし説明欄は次の続報で作り直されます。直したい内容を書いた訂正のメッセージをBotに送るのが確実です。
+- カレンダーで予定を消すと、そのイベントは以後更新されません。
+
+## Googleトークンの再登録
+Botから「⚠️ Googleの再認証が必要です」と届いたら、トークンが失効しています。
+1. Macで `data/token.json` を削除し、day-agent を実行して再認証します(例: `day-agent --sync-calendar`)。
+2. 新しい `refresh_token` を登録し直します。
+   ```bash
+   read -rs -p "refresh_token: " v; echo
+   aws ssm put-parameter --name /shobodan-bot/google/refresh_token --type SecureString --value "$v" --overwrite
+   ```
+3. 失敗した連絡をもう一度Botに転送します。再認証エラーの時点で設定の読み直しが予約されているので、デプロイし直す必要はありません。
+
+## 開発
+```bash
+cd line_bot
+uv sync
+uv run pytest
+```
+実際のClaude APIでの読み取りを確認するには、`samples/` のサンプル連絡文を使います(APIキーが必要です)。
+```bash
+ANTHROPIC_API_KEY=... uv run python scripts/try_extract.py samples/*.txt
+```

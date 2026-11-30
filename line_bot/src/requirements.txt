@@ -1,0 +1,5 @@
+# Lambdaに同梱する依存(sam build が読む)。boto3 はランタイムに含まれている。
+anthropic>=0.40
+google-api-python-client>=2.100
+google-auth>=2.20
+requests>=2.31

@@ -1,0 +1,124 @@
+"""AWS Lambdaの入口。
+
+- receiver_handler: 関数URLでLINEのWebhookを受ける。検証・本人確認・重複排除をして受信バッファに入れ、
+  処理用Lambdaを非同期で起動して、すぐ200を返す。
+- worker_handler: 同時実行数1で動く。少し待ってから溜まった連絡をまとめて処理し、LINEに返信する。
+"""
+from __future__ import annotations
+
+import base64
+import functools
+import json
+import logging
+import time
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Callable
+
+from .config import Settings, load_settings
+from .gcal_client import GoogleAuthExpired
+from .line_api import JST, parse_events, verify_signature
+from .repo import Repo
+
+log = logging.getLogger()
+log.setLevel(logging.INFO)
+
+BATCH_WAIT_SECONDS = 10
+NON_TEXT = "テキストのみ対応です。投票の場合は告知文を転送してください"
+AUTH_EXPIRED = "⚠️ Googleの再認証が必要です。READMEの「Googleトークンの再登録」を参照してください"
+UNEXPECTED = "⚠️ 処理中にエラーが発生しました。少し時間をおいて、もう一度転送してください"
+
+
+@dataclass
+class App:
+    settings: Settings
+    repo: Repo
+    line: object
+    lambda_client: object
+    process: Callable[[list[tuple[datetime, str]], date], str]
+
+
+@functools.cache
+def _build_deps() -> App:
+    import anthropic
+    import boto3
+
+    from .extract import extract
+    from .gcal_client import Calendar
+    from .line_api import LineClient
+    from .processor import Deps, process_batch
+
+    s = load_settings()
+    repo = Repo(boto3.resource("dynamodb").Table(s.table_name))
+    client = anthropic.Anthropic(api_key=s.anthropic_api_key)
+
+    def process(texts, today):
+        calendar = Calendar.from_refresh_token(s.google_client_id, s.google_client_secret,
+                                               s.google_refresh_token, s.calendar_id)
+        deps = Deps(repo=repo, calendar=calendar, group_name=s.group_name,
+                    extract=functools.partial(extract, client, s.claude_model))
+        return process_batch(deps, texts, today)
+
+    return App(settings=s, repo=repo, line=LineClient(s.line_access_token),
+               lambda_client=boto3.client("lambda"), process=process)
+
+
+def _reset_caches() -> None:
+    """SSMの値を次回読み直す(トークン再登録後、デプロイし直さなくても効くように)。"""
+    from . import config
+    config._cache = None
+    _build_deps.cache_clear()
+
+
+def receiver_handler(event: dict, context) -> dict:
+    app = _build_deps()
+    raw = event.get("body") or ""
+    body = base64.b64decode(raw) if event.get("isBase64Encoded") else raw.encode()
+    headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
+    if not verify_signature(body, headers.get("x-line-signature", ""), app.settings.line_channel_secret):
+        return {"statusCode": 401}
+
+    buffered = False
+    for inc in parse_events(json.loads(body or b"{}"), app.settings.owner_user_id):
+        if not app.repo.claim_webhook(inc.webhook_event_id, inc.received_at):
+            continue
+        if inc.text is None:
+            app.line.reply(inc.reply_token, NON_TEXT)
+            continue
+        app.repo.buffer_message(app.settings.owner_user_id, inc.received_at, inc.text, inc.reply_token)
+        buffered = True
+    if buffered:
+        app.lambda_client.invoke(FunctionName=app.settings.worker_function_name,
+                                 InvocationType="Event", Payload=b"{}")
+    return {"statusCode": 200}
+
+
+def _send(app: App, reply_token: str, text: str) -> None:
+    try:
+        if app.line.reply(reply_token, text):
+            return
+    except Exception:
+        log.exception("reply failed; falling back to push")
+    app.line.push(app.settings.owner_user_id, text)
+
+
+def worker_handler(event: dict, context) -> None:
+    app = _build_deps()
+    time.sleep(BATCH_WAIT_SECONDS)  # 続けて転送された連絡を1回にまとめる
+    pending = app.repo.drain_pending(app.settings.owner_user_id)
+    if not pending:
+        return  # 先に動いた処理がまとめて処理済み
+    texts = [(when, text) for when, text, _ in pending]
+    reply_token = pending[-1][2]
+    try:
+        message = app.process(texts, datetime.now(JST).date())
+    except GoogleAuthExpired:
+        log.exception("google auth expired")
+        _reset_caches()
+        app.line.push(app.settings.owner_user_id, AUTH_EXPIRED)
+        return
+    except Exception:
+        log.exception("processing failed")
+        app.line.push(app.settings.owner_user_id, UNEXPECTED)
+        return
+    _send(app, reply_token, message)

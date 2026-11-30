@@ -93,3 +93,8 @@ day-agent --google
 
 ## 今後の候補
 LINE/Slack連携
+
+## 消防団LINE連絡のカレンダー登録Bot(line_bot/)
+消防団のLINEグループに来た連絡を自分専用のBotに転送すると、Claudeが読み取ってGoogleカレンダーに登録します。
+集合場所・スケジュール・持ち物は説明欄に入り、参加可否の締切は【要返信】予定になります。
+AWS Lambda で動きます。設定とデプロイの手順は [line_bot/README.md](line_bot/README.md) にあります。

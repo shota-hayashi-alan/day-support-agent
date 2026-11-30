@@ -1,0 +1,158 @@
+import base64
+import hashlib
+import hmac
+import json
+from datetime import datetime
+
+import boto3
+import pytest
+from conftest import msg_event
+from moto import mock_aws
+from shobodan_bot import handlers
+from shobodan_bot.config import Settings
+from shobodan_bot.gcal_client import GoogleAuthExpired
+from shobodan_bot.line_api import JST
+from shobodan_bot.repo import Repo
+
+SECRET = "sec"
+NOW = datetime(2026, 11, 30, 9, 0, tzinfo=JST)
+
+
+def sign(body: bytes) -> str:
+    return base64.b64encode(hmac.new(SECRET.encode(), body, hashlib.sha256).digest()).decode()
+
+
+def payload(events) -> bytes:
+    return json.dumps({"destination": "x", "events": events}).encode()
+
+
+def url_event(body: bytes, sig: str, b64: bool = False) -> dict:
+    return {"headers": {"x-line-signature": sig},
+            "body": base64.b64encode(body).decode() if b64 else body.decode(),
+            "isBase64Encoded": b64}
+
+
+class FakeLine:
+    def __init__(self):
+        self.replies, self.pushes, self.reply_ok = [], [], True
+
+    def reply(self, token, text):
+        self.replies.append((token, text))
+        return self.reply_ok
+
+    def push(self, user, text):
+        self.pushes.append((user, text))
+
+
+class FakeLambda:
+    def __init__(self):
+        self.invocations = 0
+
+    def invoke(self, FunctionName, InvocationType, Payload=b""):
+        assert FunctionName == "worker" and InvocationType == "Event"
+        self.invocations += 1
+
+
+@pytest.fixture
+def app(monkeypatch):
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "ap-northeast-1")
+    monkeypatch.setattr(handlers.time, "sleep", lambda s: None)
+    with mock_aws():
+        table = boto3.resource("dynamodb").create_table(
+            TableName="t", KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}],
+            AttributeDefinitions=[{"AttributeName": "pk", "AttributeType": "S"}],
+            BillingMode="PAY_PER_REQUEST")
+        settings = Settings(line_channel_secret=SECRET, line_access_token="tok", anthropic_api_key="k",
+                            google_client_id="c", google_client_secret="s", google_refresh_token="r",
+                            owner_user_id="U_OWNER", calendar_id="primary", group_name="○○分団",
+                            table_name="t", claude_model="m", worker_function_name="worker")
+        a = handlers.App(settings=settings, repo=Repo(table), line=FakeLine(),
+                         lambda_client=FakeLambda(), process=None)
+        a.process_result, a.process_raises, a.processed = "ok", None, []
+
+        def process(texts, today):
+            a.processed.append(texts)
+            if a.process_raises:
+                raise a.process_raises
+            return a.process_result
+        a.process = process
+        monkeypatch.setattr(handlers, "_build_deps", lambda: a)
+        monkeypatch.setattr(handlers, "_reset_caches", lambda: None)
+        yield a
+
+
+def test_receiver_rejects_bad_signature(app):
+    assert handlers.receiver_handler(url_event(b'{"events":[]}', sig="bad"), None)["statusCode"] == 401
+
+
+def test_receiver_buffers_text_and_invokes_worker_once(app):
+    body = payload([msg_event("U_OWNER", "text", "訓練", eid="e1"), msg_event("U_OWNER", "text", "持ち物", eid="e2")])
+    assert handlers.receiver_handler(url_event(body, sig=sign(body), b64=True), None)["statusCode"] == 200
+    assert len(app.repo.drain_pending("U_OWNER")) == 2
+    assert app.lambda_client.invocations == 1
+
+
+def test_receiver_ignores_redelivery(app):
+    body = payload([msg_event("U_OWNER", "text", "訓練", eid="e1")])
+    handlers.receiver_handler(url_event(body, sig=sign(body)), None)
+    handlers.receiver_handler(url_event(body, sig=sign(body)), None)
+    assert len(app.repo.drain_pending("U_OWNER")) == 1
+    assert app.lambda_client.invocations == 1
+
+
+def test_receiver_ignores_other_users(app):
+    body = payload([msg_event("U_OTHER", "text", "x", eid="e9")])
+    assert handlers.receiver_handler(url_event(body, sig=sign(body)), None)["statusCode"] == 200
+    assert app.lambda_client.invocations == 0
+
+
+def test_receiver_non_text_replies_notice(app):
+    body = payload([msg_event("U_OWNER", "sticker", None, eid="e3")])
+    handlers.receiver_handler(url_event(body, sig=sign(body)), None)
+    assert app.line.replies[-1][1].startswith("テキストのみ対応です")
+    assert app.lambda_client.invocations == 0
+
+
+def test_worker_processes_batch_and_replies_with_last_token(app):
+    app.repo.buffer_message("U_OWNER", NOW, "訓練", "tok1")
+    app.repo.buffer_message("U_OWNER", NOW.replace(second=5), "持ち物", "tok2")
+    app.process_result = "📅 登録しました: ..."
+    handlers.worker_handler({}, None)
+    assert [t for _, t in app.processed[0]] == ["訓練", "持ち物"]
+    assert app.line.replies == [("tok2", "📅 登録しました: ...")]
+
+
+def test_worker_empty_does_nothing(app):
+    handlers.worker_handler({}, None)
+    assert app.processed == [] and app.line.replies == [] and app.line.pushes == []
+
+
+def test_worker_falls_back_to_push(app):
+    app.repo.buffer_message("U_OWNER", NOW, "訓練", "tok")
+    app.line.reply_ok = False
+    app.process_result = "📅 登録しました: ..."
+    handlers.worker_handler({}, None)
+    assert app.line.pushes == [("U_OWNER", "📅 登録しました: ...")]
+
+
+def test_worker_auth_expired_pushes_notice(app):
+    app.repo.buffer_message("U_OWNER", NOW, "訓練", "tok")
+    app.process_raises = GoogleAuthExpired()
+    handlers.worker_handler({}, None)
+    assert "Googleの再認証が必要です" in app.line.pushes[-1][1]
+
+
+def test_worker_unexpected_error_tells_user_to_resend(app):
+    app.repo.buffer_message("U_OWNER", NOW, "訓練", "tok")
+    app.process_raises = RuntimeError("boom")
+    handlers.worker_handler({}, None)
+    assert "もう一度転送してください" in app.line.pushes[-1][1]
+
+
+def test_worker_auth_expired_clears_cached_settings(app, monkeypatch):
+    cleared = []
+    monkeypatch.setattr(handlers, "_reset_caches", lambda: cleared.append(True))
+    app.repo.buffer_message("U_OWNER", NOW, "訓練", "tok")
+    app.process_raises = GoogleAuthExpired()
+    handlers.worker_handler({}, None)
+    assert cleared == [True]

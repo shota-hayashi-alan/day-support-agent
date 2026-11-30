@@ -1,0 +1,126 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: 消防団のLINE連絡をGoogleカレンダーに登録するBot
+
+Parameters:
+  OwnerLineUserId:
+    Type: String
+    Description: 本人のLINE userId(LINE Developers の「あなたのユーザーID」)
+  LineGroupName:
+    Type: String
+    Description: 投票を行うLINEグループ名(例 ○○分団)
+  CalendarId:
+    Type: String
+    Default: primary
+  ClaudeModel:
+    Type: String
+    Default: claude-opus-5-5
+  SsmPrefix:
+    Type: String
+    Default: /shobodan-bot/
+
+Globals:
+  Function:
+    Runtime: python3.13
+    CodeUri: src/
+    MemorySize: 256
+    Architectures: [arm64]
+    Environment:
+      Variables:
+        OWNER_LINE_USER_ID: !Ref OwnerLineUserId
+        LINE_GROUP_NAME: !Ref LineGroupName
+        CALENDAR_ID: !Ref CalendarId
+        CLAUDE_MODEL: !Ref ClaudeModel
+        SSM_PREFIX: !Ref SsmPrefix
+        TABLE_NAME: !Ref Table
+
+Resources:
+  Table:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  WorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: shobodan_bot.handlers.worker_handler
+      Timeout: 120
+      ReservedConcurrentExecutions: 1
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
+      LoggingConfig:
+        LogGroup: !Ref WorkerLogGroup
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref Table
+        - Statement:
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SsmPrefix}*"
+            - Effect: Allow
+              Action: kms:Decrypt
+              Resource: "*"
+              Condition:
+                StringEquals:
+                  kms:ViaService: !Sub "ssm.${AWS::Region}.amazonaws.com"
+
+  ReceiverFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: shobodan_bot.handlers.receiver_handler
+      Timeout: 10
+      FunctionUrlConfig:
+        AuthType: NONE
+      LoggingConfig:
+        LogGroup: !Ref ReceiverLogGroup
+      Environment:
+        Variables:
+          WORKER_FUNCTION_NAME: !Ref WorkerFunction
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref Table
+        - LambdaInvokePolicy:
+            FunctionName: !Ref WorkerFunction
+        - Statement:
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SsmPrefix}*"
+            - Effect: Allow
+              Action: kms:Decrypt
+              Resource: "*"
+              Condition:
+                StringEquals:
+                  kms:ViaService: !Sub "ssm.${AWS::Region}.amazonaws.com"
+
+  # 関数URL(認証なし)の公開には lambda:InvokeFunction の許可も必要(LINEの署名で検証する)
+  ReceiverPublicInvoke:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ReceiverFunction
+      Principal: "*"
+      InvokedViaFunctionUrl: true
+
+  # 原文を含むので、ログは14日で消す
+  ReceiverLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+  WorkerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+
+Outputs:
+  WebhookUrl:
+    Description: LINE Developers の Webhook URL に設定するURL
+    Value: !GetAtt ReceiverFunctionUrl.FunctionUrl
