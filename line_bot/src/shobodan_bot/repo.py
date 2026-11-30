@@ -94,6 +94,24 @@ class Repo:
             "received_at": received_at.isoformat(), "text": text, "reply_token": reply_token,
             "ttl": _ttl(received_at, 1)})
 
+    def acquire_lock(self, owner: str, now: datetime, ttl_seconds: int) -> bool:
+        """処理用Lambdaを1つずつ動かすためのロック。期限切れのロックは取り直せる。"""
+        from botocore.exceptions import ClientError
+        now_ts = int(now.timestamp())
+        try:
+            self.table.put_item(
+                Item={"pk": f"LOCK#{owner}", "expires_at": now_ts + ttl_seconds, "ttl": now_ts + 86400},
+                ConditionExpression="attribute_not_exists(pk) OR expires_at < :now",
+                ExpressionAttributeValues={":now": now_ts})
+            return True
+        except ClientError as e:
+            if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                return False
+            raise
+
+    def release_lock(self, owner: str) -> None:
+        self.table.delete_item(Key={"pk": f"LOCK#{owner}"})
+
     def release_webhook(self, webhook_event_id: str) -> None:
         """受信処理に失敗したとき、LINEの再送を受け付け直せるように記録を消す。"""
         self.table.delete_item(Key={"pk": f"WEBHOOK#{webhook_event_id}"})

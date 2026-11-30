@@ -2,7 +2,7 @@
 
 - receiver_handler: 関数URLでLINEのWebhookを受ける。検証・本人確認・重複排除をして受信バッファに入れ、
   処理用Lambdaを非同期で起動して、すぐ200を返す。
-- worker_handler: 同時実行数1で動く。少し待ってから溜まった連絡をまとめて処理し、LINEに返信する。
+- worker_handler: ロックで1つずつ動く。少し待ってから溜まった連絡をまとめて処理し、LINEに返信する。
 """
 from __future__ import annotations
 
@@ -24,6 +24,9 @@ log = logging.getLogger()
 log.setLevel(logging.INFO)
 
 BATCH_WAIT_SECONDS = 10
+LOCK_TTL_SECONDS = 330  # Lambdaのタイムアウト(300秒)より少し長く
+LOCK_POLL_SECONDS = 3
+GIVE_UP_MARGIN_MS = 60_000
 NON_TEXT = "テキストのみ対応です。投票の場合は告知文を転送してください"
 AUTH_EXPIRED = "⚠️ Googleの認証に失敗しました。READMEの「サービスアカウント鍵の再登録」を参照してください"
 NO_CALENDAR_ACCESS = ("⚠️ Googleカレンダーにアクセスできません。カレンダーをサービスアカウントに"
@@ -112,14 +115,33 @@ def _send(app: App, reply_token: str, text: str) -> None:
     app.line.push(app.settings.owner_user_id, text)
 
 
+def _remaining_ms(context) -> int:
+    return context.get_remaining_time_in_millis() if context is not None else 10**9
+
+
 def worker_handler(event: dict, context) -> None:
     app = _build_deps()
+    owner = app.settings.owner_user_id
     time.sleep(BATCH_WAIT_SECONDS)  # 続けて転送された連絡を1回にまとめる
-    # 処理が終わるまで受信バッファは消さない(途中でタイムアウトしても、次回まとめて処理し直せる)。
-    # 同時実行数1なので、他の処理用Lambdaと取り合うことはない。
-    pending = app.repo.list_pending(app.settings.owner_user_id)
-    if not pending:
-        return  # 先に動いた処理がまとめて処理済み
+    # 処理用Lambdaが同時に動いても、ロックで1つずつ処理する(新規アカウントでは同時実行数の予約ができないため)
+    while not app.repo.acquire_lock(owner, datetime.now(JST), LOCK_TTL_SECONDS):
+        if _remaining_ms(context) < GIVE_UP_MARGIN_MS:
+            return  # 自分の分は、ロックを持っている処理が続けて拾う
+        time.sleep(LOCK_POLL_SECONDS)
+    try:
+        # 処理中に届いた連絡も、ロックを持っている間に続けて処理する
+        while True:
+            pending = app.repo.list_pending(owner)
+            if not pending:
+                return
+            _process_pending(app, pending)
+    finally:
+        app.repo.release_lock(owner)
+
+
+def _process_pending(app: App, pending) -> None:
+    # 処理が終わるまで受信バッファは消さない(途中でタイムアウトしても、次回まとめて処理し直せる)
+    owner = app.settings.owner_user_id
     texts = [(p.received_at, p.text) for p in pending]
     try:
         message = app.process(texts, datetime.now(JST).date())
@@ -127,17 +149,17 @@ def worker_handler(event: dict, context) -> None:
         log.exception("google auth expired")
         app.repo.delete_pending(pending)
         _reset_caches()
-        app.line.push(app.settings.owner_user_id, AUTH_EXPIRED)
+        app.line.push(owner, AUTH_EXPIRED)
         return
     except CalendarAccessDenied:
         log.exception("calendar not accessible")
         app.repo.delete_pending(pending)
-        app.line.push(app.settings.owner_user_id, NO_CALENDAR_ACCESS)
+        app.line.push(owner, NO_CALENDAR_ACCESS)
         return
     except Exception:
         log.exception("processing failed")
         app.repo.delete_pending(pending)
-        app.line.push(app.settings.owner_user_id, UNEXPECTED)
+        app.line.push(owner, UNEXPECTED)
         return
     app.repo.delete_pending(pending)
     _send(app, pending[-1].reply_token, message)

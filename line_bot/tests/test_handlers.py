@@ -217,3 +217,43 @@ def test_worker_calendar_not_shared_pushes_notice(app):
     app.process_raises = CalendarAccessDenied()
     handlers.worker_handler({}, None)
     assert "カレンダーにアクセスできません" in app.line.pushes[-1][1]
+
+
+def test_worker_waits_for_lock_then_processes(app, monkeypatch):
+    app.repo.buffer_message("U_OWNER", NOW, "訓練", "tok")
+    assert app.repo.acquire_lock("U_OWNER", datetime.now(JST), ttl_seconds=300)
+    sleeps = []
+
+    def fake_sleep(s):
+        sleeps.append(s)
+        if len(sleeps) == 2:  # 待機1回目で、先に動いていた処理がロックを返す
+            app.repo.release_lock("U_OWNER")
+    monkeypatch.setattr(handlers.time, "sleep", fake_sleep)
+    handlers.worker_handler({}, None)
+    assert [t for _, t in app.processed[0]] == ["訓練"]
+    assert app.repo.acquire_lock("U_OWNER", datetime.now(JST), ttl_seconds=300)  # 終わったらロックを返している
+
+
+def test_worker_gives_up_waiting_near_timeout(app, monkeypatch):
+    app.repo.buffer_message("U_OWNER", NOW, "訓練", "tok")
+    app.repo.acquire_lock("U_OWNER", datetime.now(JST), ttl_seconds=300)
+
+    class Ctx:
+        def get_remaining_time_in_millis(self):
+            return 30_000
+    handlers.worker_handler({}, Ctx())
+    assert app.processed == []
+    assert len(app.repo.list_pending("U_OWNER")) == 1  # 消さずに残す(ロックを持つ処理が拾う)
+
+
+def test_worker_drains_messages_that_arrive_while_processing(app):
+    app.repo.buffer_message("U_OWNER", NOW, "1通目", "tok1")
+
+    def process(texts, today):
+        app.processed.append(texts)
+        if len(app.processed) == 1:
+            app.repo.buffer_message("U_OWNER", NOW.replace(second=30), "2通目", "tok2")
+        return "ok"
+    app.process = process
+    handlers.worker_handler({}, None)
+    assert [[t for _, t in b] for b in app.processed] == [["1通目"], ["2通目"]]

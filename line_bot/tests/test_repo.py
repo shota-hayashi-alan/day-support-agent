@@ -55,3 +55,12 @@ def test_event_roundtrip_and_relevance(repo):
     assert {r.id for r in repo.list_relevant_events(date(2026, 11, 30))} == {"new", "tbd"}
     assert repo.get_event("new") == new
     assert repo.get_event("missing") is None
+
+
+def test_lock_is_exclusive_until_released_or_expired(repo):
+    assert repo.acquire_lock("U", NOW, ttl_seconds=300) is True
+    assert repo.acquire_lock("U", NOW, ttl_seconds=300) is False
+    repo.release_lock("U")
+    assert repo.acquire_lock("U", NOW, ttl_seconds=300) is True
+    later = NOW.replace(minute=NOW.minute + 6)
+    assert repo.acquire_lock("U", later, ttl_seconds=300) is True  # 期限切れのロックは取れる

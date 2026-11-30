@@ -54,7 +54,6 @@ Resources:
     Properties:
       Handler: shobodan_bot.handlers.worker_handler
       Timeout: 300
-      ReservedConcurrentExecutions: 1
       EventInvokeConfig:
         MaximumRetryAttempts: 0
       LoggingConfig:
