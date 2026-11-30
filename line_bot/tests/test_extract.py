@@ -31,7 +31,7 @@ def test_parse_output_bad_values_become_unknown():
     got = parse_output({"is_shobodan_notice": True,
                         "events": [{"title": "X", "date": "12月頃", "meeting_time": "朝", "status": "???"}]})
     e = got.events[0]
-    assert e.date is None and e.meeting_time is None and e.status == "active"
+    assert e.date is None and e.meeting_time is None and e.status is None
     assert {"date", "meeting_time"} <= set(e.unknown_fields)
 
 
@@ -60,3 +60,18 @@ def test_extract_refusal_is_not_notice():
     client = FakeAnthropic(output=None, stop_reason="refusal")
     got = extract(client, "m", [(datetime(2026, 11, 30, 9), "x")], date(2026, 11, 30), [])
     assert got.is_notice is False and got.events == []
+
+
+def test_parse_output_status_null_means_not_mentioned():
+    got = parse_output({"is_shobodan_notice": True, "events": [{"event_key": "r1", "status": None}]})
+    assert got.events[0].status is None
+
+
+def test_schema_status_is_nullable():
+    assert None in SCHEMA["properties"]["events"]["items"]["properties"]["status"]["enum"]
+
+
+def test_build_client_has_bounded_timeout():
+    from shobodan_bot.extract import build_client
+    c = build_client("k")
+    assert c.timeout == 90 and c.max_retries == 1

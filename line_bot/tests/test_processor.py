@@ -181,3 +181,21 @@ def test_batch_texts_joined_into_one_source(deps):
     process_batch(deps, [(NOW, "その1"), (NOW, "その2")], TODAY)
     rec = deps.repo.list_relevant_events(TODAY)[0]
     assert [t for _, t in rec.sources] == ["その1\nその2"]
+
+
+def test_deadline_change_detaches_from_shared_rsvp(deps):
+    a = make_record(id="a", title="A", date=date(2026, 12, 6), gcal_event_id="ga",
+                    rsvp=Rsvp(True, date(2026, 12, 1)), gcal_rsvp_event_id="grs", sources=[(NOW, "元")])
+    b = make_record(id="b", title="B", date=date(2026, 12, 7), gcal_event_id="gb",
+                    rsvp=Rsvp(True, date(2026, 12, 1)), gcal_rsvp_event_id="grs", sources=[(NOW, "元")])
+    deps.repo.save_event(a)
+    deps.repo.save_event(b)
+    deps.extract = fixed(Extraction(True, [ex(event_key="a", status=None, rsvp=Rsvp(True, date(2026, 12, 3)))]))
+    process_batch(deps, [(NOW, "Aの締切は12/3に延長")], TODAY)
+    old = [body for eid, body in deps.calendar.patched if eid == "grs"]
+    assert old[-1]["summary"] == "【要返信】Bの参加可否(12/1締切)"
+    assert old[-1]["start"] == {"date": "2026-12-01"}
+    new = [body for body in deps.calendar.inserted if body["summary"].startswith("【要返信】")]
+    assert new[0]["summary"] == "【要返信】Aの参加可否(12/3締切)"
+    assert deps.repo.get_event("b").gcal_rsvp_event_id == "grs"
+    assert deps.repo.get_event("a").gcal_rsvp_event_id not in (None, "grs")

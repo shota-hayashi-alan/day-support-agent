@@ -96,8 +96,8 @@ def test_receiver_ignores_redelivery(app):
     body = payload([msg_event("U_OWNER", "text", "訓練", eid="e1")])
     handlers.receiver_handler(url_event(body, sig=sign(body)), None)
     handlers.receiver_handler(url_event(body, sig=sign(body)), None)
-    assert len(app.repo.drain_pending("U_OWNER")) == 1
-    assert app.lambda_client.invocations == 1
+    assert len(app.repo.drain_pending("U_OWNER")) == 1  # 二重に溜まらない
+    assert app.lambda_client.invocations == 2  # 再送時は処理用Lambdaを起こし直す(溜まっていなければ何もしない)
 
 
 def test_receiver_ignores_other_users(app):
@@ -156,3 +156,56 @@ def test_worker_auth_expired_clears_cached_settings(app, monkeypatch):
     app.process_raises = GoogleAuthExpired()
     handlers.worker_handler({}, None)
     assert cleared == [True]
+
+
+def test_worker_keeps_messages_until_processed(app):
+    app.repo.buffer_message("U_OWNER", NOW, "訓練", "tok")
+    seen = []
+    app.process = lambda texts, today: seen.append(len(app.repo.list_pending("U_OWNER"))) or "ok"
+    handlers.worker_handler({}, None)
+    assert seen == [1]
+    assert app.repo.list_pending("U_OWNER") == []
+
+
+def test_worker_removes_messages_after_unexpected_error(app):
+    app.repo.buffer_message("U_OWNER", NOW, "訓練", "tok")
+    app.process_raises = RuntimeError("boom")
+    handlers.worker_handler({}, None)
+    assert app.repo.list_pending("U_OWNER") == []
+
+
+def test_receiver_redelivery_after_invoke_failure_invokes_again(app):
+    body = payload([msg_event("U_OWNER", "text", "訓練", eid="e1")])
+    calls = {"n": 0}
+    orig = app.lambda_client.invoke
+
+    def flaky(**kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("throttled")
+        return orig(**kw)
+    app.lambda_client.invoke = flaky
+    with pytest.raises(RuntimeError):
+        handlers.receiver_handler(url_event(body, sig=sign(body)), None)
+    handlers.receiver_handler(url_event(body, sig=sign(body)), None)
+    assert calls["n"] == 2
+    assert len(app.repo.list_pending("U_OWNER")) == 1
+
+
+def test_receiver_buffer_failure_releases_claim(app, monkeypatch):
+    body = payload([msg_event("U_OWNER", "text", "訓練", eid="e1")])
+    orig = app.repo.buffer_message
+    monkeypatch.setattr(app.repo, "buffer_message", lambda *a: (_ for _ in ()).throw(RuntimeError("ddb")))
+    with pytest.raises(RuntimeError):
+        handlers.receiver_handler(url_event(body, sig=sign(body)), None)
+    monkeypatch.setattr(app.repo, "buffer_message", orig)
+    handlers.receiver_handler(url_event(body, sig=sign(body)), None)
+    assert len(app.repo.list_pending("U_OWNER")) == 1
+
+
+def test_receiver_non_text_reply_failure_is_swallowed(app):
+    def boom(token, text):
+        raise RuntimeError("line down")
+    app.line.reply = boom
+    body = payload([msg_event("U_OWNER", "sticker", None, eid="e3")])
+    assert handlers.receiver_handler(url_event(body, sig=sign(body)), None)["statusCode"] == 200

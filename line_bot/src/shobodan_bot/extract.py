@@ -24,7 +24,8 @@ _EVENT = {
                  "end", "meeting_place", "timeline", "belongings", "notes", "rsvp", "unknown_fields"],
     "properties": {
         "event_key": _nullable("string", "続報なら既存イベントのid。新しいイベントならnull"),
-        "status": {"type": "string", "enum": ["active", "cancelled", "postponed"]},
+        "status": {"type": ["string", "null"], "enum": ["active", "cancelled", "postponed", None],
+                   "description": "中止・延期・再開がこの連絡に書かれていればその状態。書かれていなければnull"},
         "postponed_to": _nullable("string", "延期後の日付 YYYY-MM-DD。未定ならnull"),
         "series": _nullable("string", "数日続く活動の共通名(例: 年末夜警)"),
         "title": _nullable("string", "イベント名。続報で書かれていなければnull"),
@@ -63,6 +64,7 @@ INSTRUCTIONS = """あなたは地元の消防団の連絡(LINEで転送された
 - 数日続く活動(例: 年末夜警)は日ごとに別のイベントに分け、series に共通名、title に「名前(n/N日目)」を入れてください。
 - 既存イベントの続報(持ち物追加・時間変更・中止・延期など)なら、その id を event_key に入れ、この連絡に書かれている項目だけを埋めてください(書かれていない項目は null か空配列)。
 - 「中止」なら status=cancelled、「延期」なら status=postponed とし、新しい日付が書かれていれば postponed_to に入れてください。
+- 新しいイベントは status=active にしてください。続報で中止・延期・再開が書かれていなければ status は null にしてください。
 - 年が省略された日付は、今日を基準に最も自然な年(通常は今日以降)で解釈してください。
 - 参加可否の回答(投票など)を求めていれば rsvp.required=true とし、締切を deadline に入れてください。
 - 消防団の連絡でなければ is_shobodan_notice=false、events は空にしてください。"""
@@ -113,7 +115,8 @@ def _event(e: dict) -> ExtractedEvent:
     rsvp = None
     if isinstance(e.get("rsvp"), dict):
         rsvp = Rsvp(bool(e["rsvp"].get("required")), _date(e["rsvp"].get("deadline"), "rsvp", unknown))
-    status = e.get("status") if e.get("status") in ("active", "cancelled", "postponed") else "active"
+    raw_status = e.get("status")
+    status = raw_status if raw_status in ("active", "cancelled", "postponed", None) else None
     timeline = [(str(t.get("time", "")), str(t.get("what", ""))) for t in e.get("timeline") or []
                 if isinstance(t, dict)]
     return ExtractedEvent(
@@ -132,6 +135,12 @@ def _event(e: dict) -> ExtractedEvent:
 def parse_output(data: dict) -> Extraction:
     events = [_event(e) for e in data.get("events") or [] if isinstance(e, dict)]
     return Extraction(bool(data.get("is_shobodan_notice")) and bool(events), events)
+
+
+def build_client(api_key: str):
+    """Lambdaのタイムアウト内に収まるよう、待ち時間と再試行を抑えたクライアント。"""
+    import anthropic
+    return anthropic.Anthropic(api_key=api_key, timeout=90, max_retries=1)
 
 
 def extract(client, model: str, texts: list[tuple[datetime, str]], today: date,

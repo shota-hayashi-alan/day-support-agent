@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 
 from .model import EventRecord, Rsvp
@@ -53,13 +54,21 @@ def record_from_json(s: str) -> EventRecord:
         moved_from=_d(d.get("moved_from")), deleted_in_calendar=d.get("deleted_in_calendar", False))
 
 
+@dataclass(frozen=True)
+class Pending:
+    pk: str
+    received_at: datetime
+    text: str
+    reply_token: str
+
+
 class Repo:
     def __init__(self, table):
         self.table = table
 
     def _scan_prefix(self, prefix: str) -> list[dict]:
         from boto3.dynamodb.conditions import Attr
-        items, kwargs = [], {"FilterExpression": Attr("pk").begins_with(prefix)}
+        items, kwargs = [], {"FilterExpression": Attr("pk").begins_with(prefix), "ConsistentRead": True}
         while True:
             resp = self.table.scan(**kwargs)
             items += resp.get("Items", [])
@@ -85,13 +94,26 @@ class Repo:
             "received_at": received_at.isoformat(), "text": text, "reply_token": reply_token,
             "ttl": _ttl(received_at, 1)})
 
+    def release_webhook(self, webhook_event_id: str) -> None:
+        """受信処理に失敗したとき、LINEの再送を受け付け直せるように記録を消す。"""
+        self.table.delete_item(Key={"pk": f"WEBHOOK#{webhook_event_id}"})
+
+    def list_pending(self, owner: str) -> list["Pending"]:
+        """溜まっている受信メッセージを受信順に返す(消さない)。"""
+        items = self._scan_prefix(f"PENDING#{owner}#")
+        out = [Pending(it["pk"], datetime.fromisoformat(it["received_at"]), it["text"], it["reply_token"])
+               for it in items]
+        return sorted(out, key=lambda p: p.received_at)
+
+    def delete_pending(self, pending: list["Pending"]) -> None:
+        for p in pending:
+            self.table.delete_item(Key={"pk": p.pk})
+
     def drain_pending(self, owner: str) -> list[tuple[datetime, str, str]]:
         """溜まっている受信メッセージを受信順に取り出して消す。"""
-        items = self._scan_prefix(f"PENDING#{owner}#")
-        for it in items:
-            self.table.delete_item(Key={"pk": it["pk"]})
-        out = [(datetime.fromisoformat(it["received_at"]), it["text"], it["reply_token"]) for it in items]
-        return sorted(out, key=lambda x: x[0])
+        pending = self.list_pending(owner)
+        self.delete_pending(pending)
+        return [(p.received_at, p.text, p.reply_token) for p in pending]
 
     def save_event(self, rec: EventRecord) -> None:
         self.table.put_item(Item={"pk": f"EVENT#{rec.id}", "data": record_to_json(rec)})

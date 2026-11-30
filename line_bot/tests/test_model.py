@@ -106,3 +106,28 @@ def test_rsvp_title_and_description_for_multiple_events():
 def test_new_record_without_title_uses_placeholder():
     rec = new_record(ex(date=date(2026, 12, 6)), (dt(11, 20), "A"))
     assert rec.title == "(無題)"
+
+
+def test_status_none_keeps_postponed_marker():
+    rec = new_record(ex(title="秋季訓練", date=date(2026, 11, 30), status="postponed"), (dt(11, 20), "A"))
+    rec, _ = merge_event(rec, ex(status=None, belongings=["水筒"]), (dt(11, 22), "B"))
+    assert render_title(rec) == "【延期・日程未定】秋季訓練"
+
+
+def test_status_none_keeps_cancelled():
+    rec = new_record(ex(title="秋季訓練", date=date(2026, 12, 6), status="cancelled"), (dt(11, 20), "A"))
+    rec, _ = merge_event(rec, ex(status=None, notes=["連絡"]), (dt(11, 22), "B"))
+    assert render_title(rec) == "【中止】秋季訓練"
+
+
+def test_postponed_gets_new_date_without_status():
+    rec = new_record(ex(title="秋季訓練", date=date(2026, 11, 30)), (dt(11, 20), "A"))
+    rec, _ = merge_event(rec, ex(status="postponed"), (dt(11, 22), "延期"))
+    rec, changes = merge_event(rec, ex(status=None, date=date(2026, 12, 20)), (dt(11, 25), "12/20に決定"))
+    assert rec.status == "active" and rec.date == date(2026, 12, 20) and rec.moved_from == date(2026, 11, 30)
+    assert render_title(rec) == "秋季訓練"
+
+
+def test_new_record_with_status_none_is_active():
+    rec = new_record(ex(title="X", date=date(2026, 12, 6), status=None), (dt(11, 20), "A"))
+    assert rec.status == "active"

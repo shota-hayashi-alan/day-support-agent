@@ -40,17 +40,16 @@ class App:
 
 @functools.cache
 def _build_deps() -> App:
-    import anthropic
     import boto3
 
-    from .extract import extract
+    from .extract import build_client, extract
     from .gcal_client import Calendar
     from .line_api import LineClient
     from .processor import Deps, process_batch
 
     s = load_settings()
     repo = Repo(boto3.resource("dynamodb").Table(s.table_name))
-    client = anthropic.Anthropic(api_key=s.anthropic_api_key)
+    client = build_client(s.anthropic_api_key)
 
     def process(texts, today):
         calendar = Calendar.from_refresh_token(s.google_client_id, s.google_client_secret,
@@ -78,16 +77,26 @@ def receiver_handler(event: dict, context) -> dict:
     if not verify_signature(body, headers.get("x-line-signature", ""), app.settings.line_channel_secret):
         return {"statusCode": 401}
 
-    buffered = False
+    wake_worker = False
     for inc in parse_events(json.loads(body or b"{}"), app.settings.owner_user_id):
         if not app.repo.claim_webhook(inc.webhook_event_id, inc.received_at):
+            # LINEの再送。前回は保存まで済んで処理用Lambdaの起動に失敗した可能性があるので起こし直す
+            # (溜まっていなければ処理用Lambdaは何もせず終わる)
+            wake_worker = wake_worker or inc.text is not None
             continue
         if inc.text is None:
-            app.line.reply(inc.reply_token, NON_TEXT)
+            try:
+                app.line.reply(inc.reply_token, NON_TEXT)
+            except Exception:
+                log.exception("non-text notice reply failed")
             continue
-        app.repo.buffer_message(app.settings.owner_user_id, inc.received_at, inc.text, inc.reply_token)
-        buffered = True
-    if buffered:
+        try:
+            app.repo.buffer_message(app.settings.owner_user_id, inc.received_at, inc.text, inc.reply_token)
+        except Exception:
+            app.repo.release_webhook(inc.webhook_event_id)  # 再送で受け直せるようにする
+            raise
+        wake_worker = True
+    if wake_worker:
         app.lambda_client.invoke(FunctionName=app.settings.worker_function_name,
                                  InvocationType="Event", Payload=b"{}")
     return {"statusCode": 200}
@@ -105,20 +114,24 @@ def _send(app: App, reply_token: str, text: str) -> None:
 def worker_handler(event: dict, context) -> None:
     app = _build_deps()
     time.sleep(BATCH_WAIT_SECONDS)  # 続けて転送された連絡を1回にまとめる
-    pending = app.repo.drain_pending(app.settings.owner_user_id)
+    # 処理が終わるまで受信バッファは消さない(途中でタイムアウトしても、次回まとめて処理し直せる)。
+    # 同時実行数1なので、他の処理用Lambdaと取り合うことはない。
+    pending = app.repo.list_pending(app.settings.owner_user_id)
     if not pending:
         return  # 先に動いた処理がまとめて処理済み
-    texts = [(when, text) for when, text, _ in pending]
-    reply_token = pending[-1][2]
+    texts = [(p.received_at, p.text) for p in pending]
     try:
         message = app.process(texts, datetime.now(JST).date())
     except GoogleAuthExpired:
         log.exception("google auth expired")
+        app.repo.delete_pending(pending)
         _reset_caches()
         app.line.push(app.settings.owner_user_id, AUTH_EXPIRED)
         return
     except Exception:
         log.exception("processing failed")
+        app.repo.delete_pending(pending)
         app.line.push(app.settings.owner_user_id, UNEXPECTED)
         return
-    _send(app, reply_token, message)
+    app.repo.delete_pending(pending)
+    _send(app, pending[-1].reply_token, message)

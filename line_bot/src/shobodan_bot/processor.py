@@ -142,13 +142,19 @@ def _needs_rsvp(r: EventRecord) -> bool:
 def _sync_rsvp(deps: Deps, recs: list[EventRecord], all_recs: dict[str, EventRecord]) -> set[str]:
     """【要返信】予定を締切日ごとに1つ作る・更新する。不要になったものは消す。変更したイベントのidを返す。"""
     dirty: set[str] = set()
-    # 1) 今回のイベントで、要返信でなくなったもの(中止など)を既存の【要返信】予定から外す
+    # 1) 今回のイベントで、要返信でなくなったもの(中止など)や締切が変わったものを、
+    #    既存の【要返信】予定から外す。残った他のイベントで予定を作り直す
     for r in recs:
-        if r.gcal_rsvp_event_id and not _needs_rsvp(r):
-            old = r.gcal_rsvp_event_id
+        if not r.gcal_rsvp_event_id:
+            continue
+        old = r.gcal_rsvp_event_id
+        others = [o for o in all_recs.values()
+                  if o.gcal_rsvp_event_id == old and o is not r and _needs_rsvp(o)]
+        moved = _needs_rsvp(r) and any(o.rsvp.deadline != r.rsvp.deadline for o in others)
+        if not _needs_rsvp(r) or moved:
             r.gcal_rsvp_event_id = None
-            others = [o for o in all_recs.values() if o.gcal_rsvp_event_id == old and _needs_rsvp(o)]
             if others:
+                others.sort(key=lambda m: (m.date or date.max, m.title))
                 deps.calendar.upsert(old, build_allday_body(
                     render_rsvp_title(others, others[0].rsvp.deadline),
                     render_rsvp_description(others, deps.group_name), others[0].rsvp.deadline))

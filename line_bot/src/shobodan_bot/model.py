@@ -19,7 +19,7 @@ class Rsvp:
 class ExtractedEvent:
     """Claudeが1通の連絡から読み取った1イベント分。None は「この連絡には書かれていない」。"""
     event_key: str | None
-    status: Status
+    status: Status | None  # None は「状態の変化が書かれていない」
     postponed_to: date | None
     series: str | None
     title: str | None
@@ -84,7 +84,17 @@ def _union(old: list[str], new: list[str]) -> tuple[list[str], list[str]]:
     return merged, added
 
 
-def _apply_status(rec: EventRecord, ex: ExtractedEvent, changes: list[str]) -> None:
+def _apply_status(rec: EventRecord, ex: ExtractedEvent, changes: list[str],
+                  old_date: date | None = None) -> None:
+    if ex.status in (None, "active"):
+        # 日程未定の延期に新しい日付が届いたら、延期の印を外して移動元を残す
+        if rec.status == "postponed" and ex.date is not None:
+            rec.status = "active"
+            if old_date is not None and old_date != rec.date:
+                rec.moved_from = old_date
+        elif ex.status == "active":
+            rec.status = "active"
+        return
     if ex.status == "postponed":
         if ex.postponed_to is not None:
             if rec.date is not None and rec.date != ex.postponed_to:
@@ -100,8 +110,6 @@ def _apply_status(rec: EventRecord, ex: ExtractedEvent, changes: list[str]) -> N
             changes.append("中止")
         rec.status = "cancelled"
         rec.rsvp = None
-    else:
-        rec.status = "active"
 
 
 def new_record(ex: ExtractedEvent, source: tuple[datetime, str]) -> EventRecord:
@@ -119,6 +127,7 @@ def merge_event(rec: EventRecord, ex: ExtractedEvent,
                 source: tuple[datetime, str]) -> tuple[EventRecord, list[str]]:
     """続報を既存イベントに反映する。書かれていない項目(None/空)は前の値を残す。"""
     changes: list[str] = []
+    old_date = rec.date
 
     def put(attr: str, value, label) -> None:
         if value is not None and value != getattr(rec, attr):
@@ -149,7 +158,7 @@ def merge_event(rec: EventRecord, ex: ExtractedEvent,
     # 今回の連絡で分かった項目は「不明」から外し、新たに不明と言われた項目は前の値が無いときだけ残す
     known = {k for k in ("date", "meeting_time", "end", "meeting_place") if getattr(rec, k) is not None}
     rec.unknown_fields = sorted((set(rec.unknown_fields) | set(ex.unknown_fields)) - known)
-    _apply_status(rec, ex, changes)
+    _apply_status(rec, ex, changes, old_date)
     if all(text != source[1] for _, text in rec.sources):
         rec.sources.append(source)
     return rec, changes
