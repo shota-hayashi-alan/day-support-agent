@@ -14,7 +14,7 @@ Parameters:
     Description: サービスアカウントに共有した自分のカレンダーのID(メインのカレンダーならGmailアドレス)
   ClaudeModel:
     Type: String
-    Default: claude-opus-5-5
+    Default: claude-haiku-5-5
   SsmPrefix:
     Type: String
     Default: /shobodan-bot/

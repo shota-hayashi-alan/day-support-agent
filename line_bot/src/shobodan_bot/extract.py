@@ -11,6 +11,7 @@ from .model import EventRecord, ExtractedEvent, Rsvp
 log = logging.getLogger(__name__)
 WEEKDAYS = "月火水木金土日"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+FALLBACK_MODELS = ("claude-opus-", "claude-sonnet-", "claude-fable-")
 
 
 def _nullable(t: str, desc: str) -> dict:
@@ -145,14 +146,15 @@ def build_client(api_key: str):
 
 def extract(client, model: str, texts: list[tuple[datetime, str]], today: date,
             existing: list[EventRecord]) -> Extraction:
-    resp = client.beta.messages.create(
+    kwargs = dict(
         model=model,
         max_tokens=16000,
-        betas=[FALLBACK_BETA],
-        fallbacks="default",
         output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}},
         messages=[{"role": "user", "content": build_prompt(texts, today, existing)}],
     )
+    if model.startswith(FALLBACK_MODELS):  # Haikuにはサーバー側の再試行(fallbacks)がない
+        kwargs.update(betas=[FALLBACK_BETA], fallbacks="default")
+    resp = client.beta.messages.create(**kwargs)
     if resp.stop_reason == "refusal":
         log.warning("Claude declined the request")
         return Extraction(False, [])

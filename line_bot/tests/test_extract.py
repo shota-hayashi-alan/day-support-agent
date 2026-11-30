@@ -49,7 +49,7 @@ def test_build_prompt_contains_today_existing_and_texts():
 
 def test_extract_uses_json_schema_output_and_fallbacks():
     client = FakeAnthropic(output={"is_shobodan_notice": False, "events": []})
-    got = extract(client, "m", [(datetime(2026, 11, 30, 9), "こんにちは")], date(2026, 11, 30), [])
+    got = extract(client, "claude-opus-5-5", [(datetime(2026, 11, 30, 9), "こんにちは")], date(2026, 11, 30), [])
     assert got.is_notice is False
     kw = client.last_kwargs
     assert kw["output_config"]["format"] == {"type": "json_schema", "schema": SCHEMA}
@@ -75,3 +75,15 @@ def test_build_client_has_bounded_timeout():
     from shobodan_bot.extract import build_client
     c = build_client("k")
     assert c.timeout == 90 and c.max_retries == 1
+
+
+def test_extract_haiku_sends_no_server_side_fallback():
+    client = FakeAnthropic(output={"is_shobodan_notice": False, "events": []})
+    extract(client, "claude-haiku-5-5", [(datetime(2026, 11, 30, 9), "x")], date(2026, 11, 30), [])
+    assert "fallbacks" not in client.last_kwargs and "betas" not in client.last_kwargs
+    assert client.last_kwargs["model"] == "claude-haiku-5-5"
+
+
+def test_default_model_is_haiku():
+    from shobodan_bot.config import DEFAULT_MODEL
+    assert DEFAULT_MODEL == "claude-haiku-5-5"

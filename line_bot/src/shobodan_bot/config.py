@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-DEFAULT_MODEL = "claude-opus-5-5"
+DEFAULT_MODEL = "claude-haiku-5-5"  # 連絡文の読み取りには軽量モデルで十分。1通あたり約0.2円
 
 _SECRETS = {
     "line_channel_secret": "line/channel_secret",

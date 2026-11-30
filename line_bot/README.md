@@ -31,9 +31,9 @@
 | AWS Lambda / DynamoDB / SSMパラメータストア(標準) | 無料枠内(0円) |
 | LINE Messaging API | 返信は無料。pushは失敗時の通知だけ(無料枠 月200通) |
 | Google Calendar API | 無料 |
-| Claude API(`claude-opus-5-5`) | 1通あたり数円。月数十通なら数十〜百数十円 |
+| Claude API(`claude-haiku-5-5`) | 最初に$5の前払いが必要。1通あたり約0.2円なので、$5で3,000通以上読めます(クレジットの有効期限は1年) |
 
-Claudeの費用をさらに下げたいときは、デプロイ時の `ClaudeModel` を `claude-sonnet-5-5` にします(精度は少し下がる可能性があります)。
+読み取りの精度が足りないときは、デプロイ時の `ClaudeModel` を `claude-sonnet-5-5`(約2〜3円/通)や `claude-opus-5-5`(約5円/通)に変えられます。
 
 ---
 
@@ -104,7 +104,7 @@ sam deploy --guided
 - `OwnerLineUserId`: 手順1-4の「あなたのユーザーID」
 - `LineGroupName`: 消防団のLINEグループ名(例 `○○分団`)
 - `CalendarId`: 手順2-7のカレンダーID(メインのカレンダーならGmailアドレス)
-- `ClaudeModel`: `claude-opus-5-5` のまま
+- `ClaudeModel`: `claude-haiku-5-5` のまま
 - 「ReceiverFunction has no authentication. Is this okay?」には `y` で答えます。LINEの署名で検証しているので問題ありません。
 - それ以外は既定値のままで構いません。2回目以降は `sam build && sam deploy` だけで済みます。
 
