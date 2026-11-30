@@ -68,7 +68,29 @@ def test_parse_output_status_null_means_not_mentioned():
 
 
 def test_schema_status_is_nullable():
-    assert None in SCHEMA["properties"]["events"]["items"]["properties"]["status"]["enum"]
+    status = SCHEMA["properties"]["events"]["items"]["properties"]["status"]
+    assert {"type": "null"} in status["anyOf"]
+    assert {"type": "string", "enum": ["active", "cancelled", "postponed"]} in status["anyOf"]
+
+
+def _walk(node):
+    if isinstance(node, dict):
+        yield node
+        for v in node.values():
+            yield from _walk(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _walk(v)
+
+
+def test_schema_enums_match_their_declared_type():
+    # 構造化出力のルール: enum の値はすべて、その場所で宣言した type に合っていなければならない
+    py = {"string": str, "null": type(None), "boolean": bool, "integer": int, "number": (int, float)}
+    for node in _walk(SCHEMA):
+        if "enum" in node:
+            types = node["type"] if isinstance(node["type"], list) else [node["type"]]
+            assert len(types) == 1, node
+            assert all(isinstance(v, py[types[0]]) for v in node["enum"]), node
 
 
 def test_build_client_has_bounded_timeout():

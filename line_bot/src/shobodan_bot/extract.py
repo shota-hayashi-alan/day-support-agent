@@ -25,7 +25,7 @@ _EVENT = {
                  "end", "meeting_place", "timeline", "belongings", "notes", "rsvp", "unknown_fields"],
     "properties": {
         "event_key": _nullable("string", "続報なら既存イベントのid。新しいイベントならnull"),
-        "status": {"type": ["string", "null"], "enum": ["active", "cancelled", "postponed", None],
+        "status": {"anyOf": [{"type": "string", "enum": ["active", "cancelled", "postponed"]}, {"type": "null"}],
                    "description": "中止・延期・再開がこの連絡に書かれていればその状態。書かれていなければnull"},
         "postponed_to": _nullable("string", "延期後の日付 YYYY-MM-DD。未定ならnull"),
         "series": _nullable("string", "数日続く活動の共通名(例: 年末夜警)"),
