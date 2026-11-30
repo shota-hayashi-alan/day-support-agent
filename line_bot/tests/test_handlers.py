@@ -6,7 +6,7 @@ from datetime import datetime
 
 import boto3
 import pytest
-from conftest import msg_event
+from conftest import group_msg_event, join_event, msg_event
 from moto import mock_aws
 from shobodan_bot import handlers
 from shobodan_bot.config import Settings
@@ -42,6 +42,9 @@ class FakeLine:
 
     def push(self, user, text):
         self.pushes.append((user, text))
+
+    def group_name(self, group_id):
+        return "濃南分団1部2班"
 
 
 class FakeLambda:
@@ -195,7 +198,7 @@ def test_receiver_redelivery_after_invoke_failure_invokes_again(app):
 def test_receiver_buffer_failure_releases_claim(app, monkeypatch):
     body = payload([msg_event("U_OWNER", "text", "訓練", eid="e1")])
     orig = app.repo.buffer_message
-    monkeypatch.setattr(app.repo, "buffer_message", lambda *a: (_ for _ in ()).throw(RuntimeError("ddb")))
+    monkeypatch.setattr(app.repo, "buffer_message", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("ddb")))
     with pytest.raises(RuntimeError):
         handlers.receiver_handler(url_event(body, sig=sign(body)), None)
     monkeypatch.setattr(app.repo, "buffer_message", orig)
@@ -288,3 +291,81 @@ def test_build_deps_creates_aws_clients_lazily(monkeypatch):
     assert made == []  # 署名検証だけなら、AWSの部品は作らない
     app.repo
     assert [m[0] for m in made] == ["resource"]
+
+
+def send(app, events):
+    body = payload(events)
+    return handlers.receiver_handler(url_event(body, sig=sign(body)), None)
+
+
+def test_join_asks_owner_to_confirm(app):
+    send(app, [join_event("G_FIRE")])
+    assert app.repo.get_pending_group() == ("G_FIRE", "濃南分団1部2班")
+    assert app.repo.get_bound_group() is None
+    user, text = app.line.pushes[-1]
+    assert user == "U_OWNER" and "「濃南分団1部2班」" in text and "「登録」" in text
+
+
+def test_owner_register_command_binds_group(app):
+    app.repo.set_pending_group("G_FIRE", "濃南分団1部2班")
+    send(app, [msg_event("U_OWNER", "text", " 登録 ", eid="e1")])
+    assert app.repo.get_bound_group() == ("G_FIRE", "濃南分団1部2班")
+    assert "「濃南分団1部2班」" in app.line.replies[-1][1]
+    assert app.repo.list_pending("U_OWNER") == []  # 「登録」は連絡として処理しない
+    assert app.lambda_client.invocations == 0
+
+
+def test_owner_unregister_command(app):
+    app.repo.set_pending_group("G_FIRE", "x")
+    app.repo.bind_pending_group()
+    send(app, [msg_event("U_OWNER", "text", "解除", eid="e1")])
+    assert app.repo.get_bound_group() is None
+    assert "解除" in app.line.replies[-1][1]
+
+
+def test_bound_group_text_is_buffered_without_reply(app):
+    app.repo.set_pending_group("G_FIRE", "x")
+    app.repo.bind_pending_group()
+    send(app, [group_msg_event("G_FIRE", "U_LEADER", "text", "12/6訓練です", eid="g1"),
+               group_msg_event("G_FIRE", "U_LEADER", "sticker", None, eid="g2"),
+               group_msg_event("G_OTHER", "U_LEADER", "text", "別", eid="g3")])
+    pending = app.repo.list_pending("U_OWNER")
+    assert [(p.text, p.origin) for p in pending] == [("12/6訓練です", "group")]
+    assert app.line.replies == [] and app.line.pushes == []
+    assert app.lambda_client.invocations == 1
+
+
+def test_worker_group_only_not_notice_is_silent(app):
+    app.repo.buffer_message("U_OWNER", NOW, "お疲れさまです", "", origin="group")
+    app.process_result = "消防団の連絡として読み取れませんでした"
+    handlers.worker_handler({}, None)
+    assert app.line.replies == [] and app.line.pushes == []
+    assert app.repo.list_pending("U_OWNER") == []
+
+
+def test_worker_group_notice_pushes_to_owner(app):
+    app.repo.buffer_message("U_OWNER", NOW, "12/6訓練です", "", origin="group")
+    app.process_result = "📅 登録しました: 12/6(日) 訓練"
+    handlers.worker_handler({}, None)
+    assert app.line.replies == []
+    assert app.line.pushes == [("U_OWNER", "🚒 グループの投稿から\n📅 登録しました: 12/6(日) 訓練")]
+
+
+def test_worker_mixed_batch_replies_with_user_token(app):
+    app.repo.buffer_message("U_OWNER", NOW, "グループ投稿", "", origin="group")
+    app.repo.buffer_message("U_OWNER", NOW.replace(second=5), "転送", "tok-user")
+    app.process_result = "📅 登録しました: x"
+    handlers.worker_handler({}, None)
+    assert app.line.replies == [("tok-user", "📅 登録しました: x")]
+
+
+def test_worker_group_and_user_not_notice_still_replies_to_user(app):
+    app.repo.buffer_message("U_OWNER", NOW, "転送", "tok-user")
+    app.process_result = "消防団の連絡として読み取れませんでした"
+    handlers.worker_handler({}, None)
+    assert app.line.replies == [("tok-user", "消防団の連絡として読み取れませんでした")]
+
+
+def test_not_notice_text_matches_processor():
+    from shobodan_bot import processor
+    assert handlers.NOT_NOTICE == processor.NOT_NOTICE

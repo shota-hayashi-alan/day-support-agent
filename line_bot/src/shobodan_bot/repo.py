@@ -60,6 +60,7 @@ class Pending:
     received_at: datetime
     text: str
     reply_token: str
+    origin: str = "user"
 
 
 class Repo:
@@ -88,11 +89,37 @@ class Repo:
                 return False
             raise
 
-    def buffer_message(self, owner: str, received_at: datetime, text: str, reply_token: str) -> None:
+    def buffer_message(self, owner: str, received_at: datetime, text: str, reply_token: str,
+                       origin: str = "user") -> None:
         self.table.put_item(Item={
             "pk": f"PENDING#{owner}#{received_at.isoformat()}#{uuid.uuid4().hex}",
             "received_at": received_at.isoformat(), "text": text, "reply_token": reply_token,
-            "ttl": _ttl(received_at, 1)})
+            "origin": origin, "ttl": _ttl(received_at, 1)})
+
+    # --- 自動登録の対象グループ(招待されたら「候補」、本人が「登録」と送ったら確定) ---
+    def _get_group(self, key: str) -> tuple[str, str] | None:
+        it = self.table.get_item(Key={"pk": key}, ConsistentRead=True).get("Item")
+        return (it["group_id"], it.get("name", "")) if it else None
+
+    def set_pending_group(self, group_id: str, name: str) -> None:
+        self.table.put_item(Item={"pk": "CONFIG#pending_group", "group_id": group_id, "name": name})
+
+    def get_pending_group(self) -> tuple[str, str] | None:
+        return self._get_group("CONFIG#pending_group")
+
+    def get_bound_group(self) -> tuple[str, str] | None:
+        return self._get_group("CONFIG#group")
+
+    def bind_pending_group(self) -> tuple[str, str] | None:
+        pending = self.get_pending_group()
+        if pending is None:
+            return None
+        self.table.put_item(Item={"pk": "CONFIG#group", "group_id": pending[0], "name": pending[1]})
+        self.table.delete_item(Key={"pk": "CONFIG#pending_group"})
+        return pending
+
+    def unbind_group(self) -> None:
+        self.table.delete_item(Key={"pk": "CONFIG#group"})
 
     def acquire_lock(self, owner: str, now: datetime, ttl_seconds: int) -> bool:
         """処理用Lambdaを1つずつ動かすためのロック。期限切れのロックは取り直せる。"""
@@ -119,8 +146,8 @@ class Repo:
     def list_pending(self, owner: str) -> list["Pending"]:
         """溜まっている受信メッセージを受信順に返す(消さない)。"""
         items = self._scan_prefix(f"PENDING#{owner}#")
-        out = [Pending(it["pk"], datetime.fromisoformat(it["received_at"]), it["text"], it["reply_token"])
-               for it in items]
+        out = [Pending(it["pk"], datetime.fromisoformat(it["received_at"]), it["text"], it["reply_token"],
+                       it.get("origin", "user")) for it in items]
         return sorted(out, key=lambda p: p.received_at)
 
     def delete_pending(self, pending: list["Pending"]) -> None:

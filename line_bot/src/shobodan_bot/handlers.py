@@ -16,8 +16,10 @@ from typing import Callable
 
 from .config import Settings, load_settings
 from .gcal_client import CalendarAccessDenied, GoogleAuthExpired
-from .line_api import JST, parse_events, verify_signature
+from .line_api import JST, parse_events, parse_joins, verify_signature
 from .repo import Repo
+
+NOT_NOTICE = "消防団の連絡として読み取れませんでした"  # processor.NOT_NOTICE と同じ(重い import を避けるため)
 
 log = logging.getLogger()
 log.setLevel(logging.INFO)
@@ -30,6 +32,8 @@ NON_TEXT = "テキストのみ対応です。投票の場合は告知文を転�
 AUTH_EXPIRED = "⚠️ Googleの認証に失敗しました。READMEの「サービスアカウント鍵の再登録」を参照してください"
 NO_CALENDAR_ACCESS = ("⚠️ Googleカレンダーにアクセスできません。カレンダーをサービスアカウントに"
                       "「予定の変更」権限で共有しているか、カレンダーIDが正しいかを確認してください")
+REGISTER_WORD, UNREGISTER_WORD = "登録", "解除"
+GROUP_PREFIX = "🚒 グループの投稿から\n"
 UNEXPECTED = "⚠️ 処理中にエラーが発生しました。少し時間をおいて、もう一度転送してください"
 
 
@@ -98,21 +102,31 @@ def receiver_handler(event: dict, context) -> dict:
     if not verify_signature(body, headers.get("x-line-signature", ""), app.settings.line_channel_secret):
         return {"statusCode": 401}
 
+    payload = json.loads(body or b"{}")
+    owner = app.settings.owner_user_id
+    for group_id in parse_joins(payload):
+        _on_join(app, group_id)
+    bound = app.repo.get_bound_group() if payload.get("events") else None
+
     wake_worker = False
-    for inc in parse_events(json.loads(body or b"{}"), app.settings.owner_user_id):
+    for inc in parse_events(payload, owner, group_id=bound[0] if bound else None):
         if not app.repo.claim_webhook(inc.webhook_event_id, inc.received_at):
             # LINEの再送。前回は保存まで済んで処理用Lambdaの起動に失敗した可能性があるので起こし直す
             # (溜まっていなければ処理用Lambdaは何もせず終わる)
             wake_worker = wake_worker or inc.text is not None
             continue
         if inc.text is None:
-            try:
-                app.line.reply(inc.reply_token, NON_TEXT)
-            except Exception:
-                log.exception("non-text notice reply failed")
+            if inc.origin == "user":  # グループのスタンプや画像には反応しない
+                try:
+                    app.line.reply(inc.reply_token, NON_TEXT)
+                except Exception:
+                    log.exception("non-text notice reply failed")
+            continue
+        if inc.origin == "user" and inc.text.strip() in (REGISTER_WORD, UNREGISTER_WORD):
+            _on_command(app, inc)
             continue
         try:
-            app.repo.buffer_message(app.settings.owner_user_id, inc.received_at, inc.text, inc.reply_token)
+            app.repo.buffer_message(owner, inc.received_at, inc.text, inc.reply_token, origin=inc.origin)
         except Exception:
             app.repo.release_webhook(inc.webhook_event_id)  # 再送で受け直せるようにする
             raise
@@ -121,6 +135,32 @@ def receiver_handler(event: dict, context) -> dict:
         app.lambda_client.invoke(FunctionName=app.settings.worker_function_name,
                                  InvocationType="Event", Payload=b"{}")
     return {"statusCode": 200}
+
+
+def _on_join(app: App, group_id: str) -> None:
+    """グループに招待されたら候補として覚え、本人に確認を求める(グループには何も書かない)。"""
+    try:
+        name = app.line.group_name(group_id)
+    except Exception:
+        log.exception("group summary failed")
+        name = ""
+    app.repo.set_pending_group(group_id, name)
+    label = f"「{name}」" if name else "グループ"
+    app.line.push(app.settings.owner_user_id,
+                  f"{label}に参加しました。このグループの連絡を自動でカレンダーに登録するには、"
+                  f"このトークで「{REGISTER_WORD}」と送ってください。")
+
+
+def _on_command(app: App, inc) -> None:
+    if inc.text.strip() == REGISTER_WORD:
+        bound = app.repo.bind_pending_group()
+        msg = (f"✅「{bound[1] or 'グループ'}」の連絡を自動でカレンダーに登録します。"
+               f"止めるときは「{UNREGISTER_WORD}」と送ってください。") if bound else \
+              "登録できるグループがありません。先にBotをグループに招待してください。"
+    else:
+        app.repo.unbind_group()
+        msg = "グループの自動登録を解除しました。転送した連絡は今までどおり登録します。"
+    _send(app, inc.reply_token, msg)
 
 
 def _send(app: App, reply_token: str, text: str) -> None:
@@ -179,4 +219,8 @@ def _process_pending(app: App, pending) -> None:
         app.line.push(owner, UNEXPECTED)
         return
     app.repo.delete_pending(pending)
-    _send(app, pending[-1].reply_token, message)
+    user_items = [p for p in pending if p.origin == "user"]
+    if user_items:  # 転送してくれた連絡には、結果を必ず返信する
+        _send(app, user_items[-1].reply_token, message)
+    elif message != NOT_NOTICE:  # グループの投稿は、消防団の連絡だったときだけ本人に知らせる
+        app.line.push(owner, GROUP_PREFIX + message)

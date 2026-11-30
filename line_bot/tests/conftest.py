@@ -24,3 +24,14 @@ def make_record(**kw):
                 rsvp=None, unknown_fields=[], sources=[])
     base.update(kw)
     return EventRecord(**base)
+
+
+def group_msg_event(group_id: str, user_id: str, mtype: str, text, eid: str = "g1") -> dict:
+    ev = msg_event(user_id, mtype, text, eid)
+    ev["source"] = {"type": "group", "groupId": group_id, "userId": user_id}
+    return ev
+
+
+def join_event(group_id: str, eid: str = "j1") -> dict:
+    return {"type": "join", "webhookEventId": eid, "timestamp": TS, "replyToken": "rt-" + eid,
+            "source": {"type": "group", "groupId": group_id}}

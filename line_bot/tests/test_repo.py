@@ -64,3 +64,24 @@ def test_lock_is_exclusive_until_released_or_expired(repo):
     assert repo.acquire_lock("U", NOW, ttl_seconds=300) is True
     later = NOW.replace(minute=NOW.minute + 6)
     assert repo.acquire_lock("U", later, ttl_seconds=300) is True  # 期限切れのロックは取れる
+
+
+def test_group_binding_flow(repo):
+    assert repo.get_bound_group() is None
+    repo.set_pending_group("G1", "濃南分団")
+    assert repo.get_pending_group() == ("G1", "濃南分団")
+    assert repo.bind_pending_group() == ("G1", "濃南分団")
+    assert repo.get_bound_group() == ("G1", "濃南分団")
+    assert repo.get_pending_group() is None
+    repo.unbind_group()
+    assert repo.get_bound_group() is None
+
+
+def test_bind_without_pending_returns_none(repo):
+    assert repo.bind_pending_group() is None
+
+
+def test_buffer_keeps_origin(repo):
+    repo.buffer_message("U", NOW, "A", "t1")
+    repo.buffer_message("U", NOW.replace(second=1), "B", "", origin="group")
+    assert [p.origin for p in repo.list_pending("U")] == ["user", "group"]
