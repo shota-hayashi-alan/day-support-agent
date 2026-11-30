@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "jma-bosai": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["--directory", "bosai-mcp", "run", "--quiet", "jma-bosai-mcp"]
+    }
+  }
+}
