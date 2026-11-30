@@ -55,6 +55,15 @@ claude mcp add jma-bosai --scope user \
 
 `--scope user` にすると、どのプロジェクトからでも使えます。`claude mcp list` で接続を確認できます。
 
+## スマホ（Claude Code のクラウドセッション）から使う
+
+リポジトリ直下の `.mcp.json` と `.claude/settings.json` により、`day-support-agent` でクラウドセッションを始めると
+`jma-bosai` が自動で読み込まれます。
+
+- 環境は、気象庁・P2P地震情報への通信を許可した `day-support-agent` を選びます（Default では通信が拒否されます）
+- 地点は、その環境の環境変数 `HOME_LAT` / `HOME_LON` に設定します（リポジトリには書きません）
+- 初めてツールを使うときに許可を求められたら許可します
+
 ## 使い方の例
 
 - 「土岐市に警報出てる？」→ `get_warnings`
