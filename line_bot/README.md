@@ -78,9 +78,9 @@ Botは「サービスアカウント」(Bot専用のGoogleアカウント)でカ
 [Claude Console](https://platform.claude.com/) でAPIキーを作成し、少額のクレジットを入れておきます。
 
 ### 4. AWSに秘密情報を登録する(SSMパラメータストア)
-リージョンは東京(`ap-northeast-1`)を想定しています。値はシェルの履歴に残らないよう、`read -s` で入力します。
+リージョンは、AWSアカウント(プロジェクト)に設定されているものを使います。以下の例は `ap-southeast-2`(シドニー)です。東京など別のリージョンなら読み替えてください。値はシェルの履歴に残らないよう、`read -s` で入力します。
 ```bash
-export AWS_REGION=ap-northeast-1
+export AWS_REGION=ap-southeast-2
 for name in line/channel_secret line/access_token anthropic/api_key; do
   read -rs -p "$name: " v; echo
   aws ssm put-parameter --name "/shobodan-bot/$name" --type SecureString --value "$v" --overwrite
@@ -100,7 +100,7 @@ sam deploy --guided
 ```
 `--guided` で聞かれる項目:
 - Stack Name: `shobodan-bot`
-- AWS Region: `ap-northeast-1`
+- AWS Region: アカウントのリージョン(例 `ap-southeast-2`)
 - `OwnerLineUserId`: 手順1-4の「あなたのユーザーID」
 - `LineGroupName`: 消防団のLINEグループ名(例 `○○分団`)
 - `CalendarId`: 手順2-7のカレンダーID(メインのカレンダーならGmailアドレス)
