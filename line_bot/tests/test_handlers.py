@@ -272,3 +272,19 @@ def test_build_deps_does_not_create_ai_client_until_processing(monkeypatch):
     with mock_aws():
         handlers._build_deps.__wrapped__()
     assert created == []
+
+
+def test_build_deps_creates_aws_clients_lazily(monkeypatch):
+    import boto3 as boto3_mod
+    from shobodan_bot import config
+    made = []
+    monkeypatch.setattr(boto3_mod, "resource", lambda *a, **k: made.append(("resource", a)) or type("R", (), {"Table": lambda self, n: object()})())
+    monkeypatch.setattr(boto3_mod, "client", lambda *a, **k: made.append(("client", a)) or object())
+    monkeypatch.setattr(config, "_cache", Settings(
+        line_channel_secret=SECRET, line_access_token="tok", anthropic_api_key="k",
+        google_service_account_json="{}", owner_user_id="U_OWNER", calendar_id="c", group_name="g",
+        table_name="t", claude_model="m", worker_function_name="worker"))
+    app = handlers._build_deps.__wrapped__()
+    assert made == []  # 署名検証だけなら、AWSの部品は作らない
+    app.repo
+    assert [m[0] for m in made] == ["resource"]

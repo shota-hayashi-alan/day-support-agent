@@ -23,7 +23,7 @@ Globals:
   Function:
     Runtime: python3.13
     CodeUri: src/
-    MemorySize: 512
+    MemorySize: 1024
     Architectures: [arm64]
     Environment:
       Variables:
@@ -76,7 +76,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       Handler: shobodan_bot.handlers.receiver_handler
-      Timeout: 10
+      Timeout: 30
       FunctionUrlConfig:
         AuthType: NONE
       LoggingConfig:

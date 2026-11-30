@@ -11,7 +11,6 @@ import functools
 import json
 import logging
 import time
-from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Callable
 
@@ -34,13 +33,27 @@ NO_CALENDAR_ACCESS = ("⚠️ Googleカレンダーにアクセスできませ�
 UNEXPECTED = "⚠️ 処理中にエラーが発生しました。少し時間をおいて、もう一度転送してください"
 
 
-@dataclass
 class App:
-    settings: Settings
-    repo: Repo
-    line: object
-    lambda_client: object
-    process: Callable[[list[tuple[datetime, str]], date], str]
+    """依存のまとめ。AWSの部品は重いので、初めて使うときに作る(受信用Lambdaの起動を速くするため)。"""
+
+    def __init__(self, settings: Settings, repo: Repo | None = None, line=None, lambda_client=None,
+                 process: Callable[[list[tuple[datetime, str]], date], str] | None = None, *,
+                 make_repo: Callable[[], Repo] | None = None, make_lambda: Callable[[], object] | None = None):
+        self.settings, self.line, self.process = settings, line, process
+        self._repo, self._lambda = repo, lambda_client
+        self._make_repo, self._make_lambda = make_repo, make_lambda
+
+    @property
+    def repo(self) -> Repo:
+        if self._repo is None:
+            self._repo = self._make_repo()
+        return self._repo
+
+    @property
+    def lambda_client(self):
+        if self._lambda is None:
+            self._lambda = self._make_lambda()
+        return self._lambda
 
 
 @functools.cache
@@ -50,7 +63,7 @@ def _build_deps() -> App:
     from .line_api import LineClient
 
     s = load_settings()
-    repo = Repo(boto3.resource("dynamodb").Table(s.table_name))
+    app: App
 
     def process(texts, today):
         # AI・Googleの部品は処理用Lambdaでだけ読み込む(受信用Lambdaの起動を速くしてLINEのタイムアウトを避ける)
@@ -60,12 +73,14 @@ def _build_deps() -> App:
         client = extract_mod.build_client(s.anthropic_api_key)
         extract = extract_mod.extract
         calendar = Calendar.from_service_account(s.google_service_account_json, s.calendar_id)
-        deps = Deps(repo=repo, calendar=calendar, group_name=s.group_name,
+        deps = Deps(repo=app.repo, calendar=calendar, group_name=s.group_name,
                     extract=functools.partial(extract, client, s.claude_model))
         return process_batch(deps, texts, today)
 
-    return App(settings=s, repo=repo, line=LineClient(s.line_access_token),
-               lambda_client=boto3.client("lambda"), process=process)
+    app = App(settings=s, line=LineClient(s.line_access_token), process=process,
+              make_repo=lambda: Repo(boto3.resource("dynamodb").Table(s.table_name)),
+              make_lambda=lambda: boto3.client("lambda"))
+    return app
 
 
 def _reset_caches() -> None:
