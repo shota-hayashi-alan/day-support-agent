@@ -40,10 +40,12 @@ def load_settings(ssm=None) -> Settings:
         import boto3
         ssm = boto3.client("ssm")
     prefix = os.environ.get("SSM_PREFIX", "/shobodan-bot/")
-    secrets = {}
-    for field, name in _SECRETS.items():
-        resp = ssm.get_parameter(Name=prefix + name, WithDecryption=True)
-        secrets[field] = resp["Parameter"]["Value"]
+    # 起動を速くするため、1回の問い合わせでまとめて読む(最大10件まで)
+    names = {prefix + name: field for field, name in _SECRETS.items()}
+    resp = ssm.get_parameters(Names=list(names), WithDecryption=True)
+    if resp.get("InvalidParameters"):
+        raise RuntimeError("SSMに未登録のパラメータがあります: " + ", ".join(resp["InvalidParameters"]))
+    secrets = {names[p["Name"]]: p["Value"] for p in resp["Parameters"]}
     _cache = Settings(
         **secrets,
         owner_user_id=os.environ["OWNER_LINE_USER_ID"],

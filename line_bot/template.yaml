@@ -23,7 +23,7 @@ Globals:
   Function:
     Runtime: python3.13
     CodeUri: src/
-    MemorySize: 256
+    MemorySize: 512
     Architectures: [arm64]
     Environment:
       Variables:
@@ -63,7 +63,7 @@ Resources:
             TableName: !Ref Table
         - Statement:
             - Effect: Allow
-              Action: ssm:GetParameter
+              Action: [ssm:GetParameter, ssm:GetParameters]
               Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SsmPrefix}*"
             - Effect: Allow
               Action: kms:Decrypt
@@ -91,7 +91,7 @@ Resources:
             FunctionName: !Ref WorkerFunction
         - Statement:
             - Effect: Allow
-              Action: ssm:GetParameter
+              Action: [ssm:GetParameter, ssm:GetParameters]
               Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SsmPrefix}*"
             - Effect: Allow
               Action: kms:Decrypt

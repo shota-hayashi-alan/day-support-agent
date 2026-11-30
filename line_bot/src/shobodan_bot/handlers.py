@@ -47,16 +47,18 @@ class App:
 def _build_deps() -> App:
     import boto3
 
-    from .extract import build_client, extract
-    from .gcal_client import Calendar
     from .line_api import LineClient
-    from .processor import Deps, process_batch
 
     s = load_settings()
     repo = Repo(boto3.resource("dynamodb").Table(s.table_name))
-    client = build_client(s.anthropic_api_key)
 
     def process(texts, today):
+        # AI・Googleの部品は処理用Lambdaでだけ読み込む(受信用Lambdaの起動を速くしてLINEのタイムアウトを避ける)
+        from . import extract as extract_mod
+        from .gcal_client import Calendar
+        from .processor import Deps, process_batch
+        client = extract_mod.build_client(s.anthropic_api_key)
+        extract = extract_mod.extract
         calendar = Calendar.from_service_account(s.google_service_account_json, s.calendar_id)
         deps = Deps(repo=repo, calendar=calendar, group_name=s.group_name,
                     extract=functools.partial(extract, client, s.claude_model))

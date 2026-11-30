@@ -257,3 +257,18 @@ def test_worker_drains_messages_that_arrive_while_processing(app):
     app.process = process
     handlers.worker_handler({}, None)
     assert [[t for _, t in b] for b in app.processed] == [["1通目"], ["2通目"]]
+
+
+def test_build_deps_does_not_create_ai_client_until_processing(monkeypatch):
+    import shobodan_bot.extract as extract_mod
+    from shobodan_bot import config
+    created = []
+    monkeypatch.setattr(extract_mod, "build_client", lambda key: created.append(key) or object())
+    monkeypatch.setattr(config, "_cache", Settings(
+        line_channel_secret=SECRET, line_access_token="tok", anthropic_api_key="k",
+        google_service_account_json="{}", owner_user_id="U_OWNER", calendar_id="c", group_name="g",
+        table_name="t", claude_model="m", worker_function_name="worker"))
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "ap-northeast-1")
+    with mock_aws():
+        handlers._build_deps.__wrapped__()
+    assert created == []
