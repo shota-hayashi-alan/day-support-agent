@@ -42,15 +42,20 @@ Claudeの費用をさらに下げたいときは、デプロイ時の `ClaudeMod
 必要なもの: AWSアカウント、LINEアカウント、Googleアカウント(既存の day-agent のカレンダー連携)、Anthropic APIキー、Mac に [AWS CLI](https://docs.aws.amazon.com/ja_jp/cli/latest/userguide/getting-started-install.html) と [AWS SAM CLI](https://docs.aws.amazon.com/ja_jp/serverless-application-model/latest/developerguide/install-sam-cli.html)。
 
 ### 1. LINE公式アカウントとMessaging APIチャネルを作る
-1. [LINE Developers](https://developers.line.biz/console/) にLINEアカウントでログインし、プロバイダーを作成します(名前は何でも可)。
-2. 「Messaging API」チャネルを作成します。
-3. 「Messaging API設定」タブで以下を行います。
-   - **チャネルアクセストークン(長期)** を発行して控えます。
-   - **応答メッセージ** と **あいさつメッセージ** をオフにします(LINE Official Account Manager側の設定画面へのリンクがあります)。
-4. 「チャネル基本設定」タブで次の2つを控えます。
-   - **チャネルシークレット**
-   - **あなたのユーザーID**(`U` で始まる文字列。これが本人のuserIdです)
-5. 「Messaging API設定」のQRコードからBotを友だち追加します。
+Messaging APIのチャネルは、LINE Developers から直接は作れません。先にLINE公式アカウントを作り、そこでMessaging APIを有効にします。
+1. [LINE公式アカウントの作成ページ](https://entry.line.biz/start/jp/) で「未認証アカウントを開設する」を選び、LINEアカウントでログインします。
+   アカウント名(例「消防団カレンダー」)、メールアドレス、業種などを入れて作成します。料金プランは無料の「コミュニケーションプラン」で十分です。
+2. [LINE Official Account Manager](https://manager.line.biz/) で作ったアカウントを開き、「設定」→「Messaging API」→「Messaging APIを利用する」を押します。
+   プロバイダー(名前は何でも可、例「自分用」)を作成・選択して有効にします。
+3. 同じManagerの「設定」→「応答設定」で次のように設定します。
+   - 応答メッセージ:オフ
+   - あいさつメッセージ:オフ
+   - Webhook:オン
+4. [LINE Developers](https://developers.line.biz/console/) にログインし、プロバイダー →(作成されたチャネル)を開いて次の3つを控えます。
+   - 「チャネル基本設定」の **チャネルシークレット**
+   - 「チャネル基本設定」の **あなたのユーザーID**(`U` で始まる文字列。これが本人のuserIdです)
+   - 「Messaging API設定」の **チャネルアクセストークン(長期)**(「発行」を押して表示します)
+5. 「Messaging API設定」のQRコードを読み取って、Botを友だち追加します。
 
 ### 2. Googleの認証情報を用意する
 既存の day-agent で `--sync-calendar` などを一度実行していれば、`data/token.json` があります。
