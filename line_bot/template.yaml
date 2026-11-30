@@ -11,7 +11,7 @@ Parameters:
     Description: 投票を行うLINEグループ名(例 ○○分団)
   CalendarId:
     Type: String
-    Default: primary
+    Description: サービスアカウントに共有した自分のカレンダーのID(メインのカレンダーならGmailアドレス)
   ClaudeModel:
     Type: String
     Default: claude-opus-5-5

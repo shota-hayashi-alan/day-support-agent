@@ -1,4 +1,4 @@
-"""Googleカレンダー操作。Lambdaではブラウザ認証できないので、リフレッシュトークンから認証する。"""
+"""Googleカレンダー操作。サービスアカウントで認証し、本人が共有したカレンダーに書き込む。"""
 from __future__ import annotations
 
 import functools
@@ -8,11 +8,14 @@ from .model import EventRecord, render_description, render_title
 
 SCOPES = ["https://www.googleapis.com/auth/calendar.events"]
 TZ = "Asia/Tokyo"
-TOKEN_URI = "https://oauth2.googleapis.com/token"
 
 
 class GoogleAuthExpired(Exception):
-    """リフレッシュトークンが失効・取り消しされた。再登録が必要。"""
+    """サービスアカウントの鍵が無効(削除・取り消し)になった。鍵の再登録が必要。"""
+
+
+class CalendarAccessDenied(Exception):
+    """カレンダーが見つからない・書き込めない(サービスアカウントに共有されていない、IDの誤りなど)。"""
 
 
 def build_event_body(rec: EventRecord, group_name: str) -> dict:
@@ -72,12 +75,12 @@ class Calendar:
         self.calendar_id = calendar_id
 
     @classmethod
-    def from_refresh_token(cls, client_id: str, client_secret: str, refresh_token: str,
-                           calendar_id: str) -> "Calendar":
-        from google.oauth2.credentials import Credentials
+    def from_service_account(cls, key_json: str, calendar_id: str) -> "Calendar":
+        import json
+
+        from google.oauth2 import service_account
         from googleapiclient.discovery import build
-        creds = Credentials(token=None, refresh_token=refresh_token, client_id=client_id,
-                            client_secret=client_secret, token_uri=TOKEN_URI, scopes=SCOPES)
+        creds = service_account.Credentials.from_service_account_info(json.loads(key_json), scopes=SCOPES)
         return cls(build("calendar", "v3", credentials=creds, cache_discovery=False), calendar_id)
 
     @_auth_guard
@@ -86,7 +89,12 @@ class Calendar:
         from googleapiclient.errors import HttpError
         events = self.service.events()
         if event_id is None:
-            return events.insert(calendarId=self.calendar_id, body=body).execute()["id"]
+            try:
+                return events.insert(calendarId=self.calendar_id, body=body).execute()["id"]
+            except HttpError as e:
+                if getattr(e.resp, "status", None) in (403, 404):
+                    raise CalendarAccessDenied(str(e)) from e
+                raise
         try:
             current = events.get(calendarId=self.calendar_id, eventId=event_id).execute()
             if current.get("status") == "cancelled":

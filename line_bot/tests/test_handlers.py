@@ -63,7 +63,7 @@ def app(monkeypatch):
             AttributeDefinitions=[{"AttributeName": "pk", "AttributeType": "S"}],
             BillingMode="PAY_PER_REQUEST")
         settings = Settings(line_channel_secret=SECRET, line_access_token="tok", anthropic_api_key="k",
-                            google_client_id="c", google_client_secret="s", google_refresh_token="r",
+                            google_service_account_json="{}",
                             owner_user_id="U_OWNER", calendar_id="primary", group_name="○○分団",
                             table_name="t", claude_model="m", worker_function_name="worker")
         a = handlers.App(settings=settings, repo=Repo(table), line=FakeLine(),
@@ -139,7 +139,7 @@ def test_worker_auth_expired_pushes_notice(app):
     app.repo.buffer_message("U_OWNER", NOW, "訓練", "tok")
     app.process_raises = GoogleAuthExpired()
     handlers.worker_handler({}, None)
-    assert "Googleの再認証が必要です" in app.line.pushes[-1][1]
+    assert "Googleの認証に失敗しました" in app.line.pushes[-1][1]
 
 
 def test_worker_unexpected_error_tells_user_to_resend(app):
@@ -209,3 +209,11 @@ def test_receiver_non_text_reply_failure_is_swallowed(app):
     app.line.reply = boom
     body = payload([msg_event("U_OWNER", "sticker", None, eid="e3")])
     assert handlers.receiver_handler(url_event(body, sig=sign(body)), None)["statusCode"] == 200
+
+
+def test_worker_calendar_not_shared_pushes_notice(app):
+    from shobodan_bot.gcal_client import CalendarAccessDenied
+    app.repo.buffer_message("U_OWNER", NOW, "訓練", "tok")
+    app.process_raises = CalendarAccessDenied()
+    handlers.worker_handler({}, None)
+    assert "カレンダーにアクセスできません" in app.line.pushes[-1][1]

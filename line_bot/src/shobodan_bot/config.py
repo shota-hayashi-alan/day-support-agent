@@ -10,9 +10,7 @@ _SECRETS = {
     "line_channel_secret": "line/channel_secret",
     "line_access_token": "line/access_token",
     "anthropic_api_key": "anthropic/api_key",
-    "google_client_id": "google/client_id",
-    "google_client_secret": "google/client_secret",
-    "google_refresh_token": "google/refresh_token",
+    "google_service_account_json": "google/service_account_json",
 }
 
 
@@ -21,9 +19,7 @@ class Settings:
     line_channel_secret: str
     line_access_token: str
     anthropic_api_key: str
-    google_client_id: str
-    google_client_secret: str
-    google_refresh_token: str
+    google_service_account_json: str  # サービスアカウントの鍵(JSON文字列)
     owner_user_id: str
     calendar_id: str
     group_name: str
@@ -51,7 +47,7 @@ def load_settings(ssm=None) -> Settings:
     _cache = Settings(
         **secrets,
         owner_user_id=os.environ["OWNER_LINE_USER_ID"],
-        calendar_id=os.environ.get("CALENDAR_ID", "primary"),
+        calendar_id=os.environ["CALENDAR_ID"],  # 共有した自分のカレンダーのID(通常はGmailアドレス)
         group_name=os.environ.get("LINE_GROUP_NAME", "消防団"),
         table_name=os.environ["TABLE_NAME"],
         claude_model=os.environ.get("CLAUDE_MODEL") or DEFAULT_MODEL,

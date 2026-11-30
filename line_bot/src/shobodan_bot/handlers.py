@@ -16,7 +16,7 @@ from datetime import date, datetime
 from typing import Callable
 
 from .config import Settings, load_settings
-from .gcal_client import GoogleAuthExpired
+from .gcal_client import CalendarAccessDenied, GoogleAuthExpired
 from .line_api import JST, parse_events, verify_signature
 from .repo import Repo
 
@@ -25,7 +25,9 @@ log.setLevel(logging.INFO)
 
 BATCH_WAIT_SECONDS = 10
 NON_TEXT = "テキストのみ対応です。投票の場合は告知文を転送してください"
-AUTH_EXPIRED = "⚠️ Googleの再認証が必要です。READMEの「Googleトークンの再登録」を参照してください"
+AUTH_EXPIRED = "⚠️ Googleの認証に失敗しました。READMEの「サービスアカウント鍵の再登録」を参照してください"
+NO_CALENDAR_ACCESS = ("⚠️ Googleカレンダーにアクセスできません。カレンダーをサービスアカウントに"
+                      "「予定の変更」権限で共有しているか、カレンダーIDが正しいかを確認してください")
 UNEXPECTED = "⚠️ 処理中にエラーが発生しました。少し時間をおいて、もう一度転送してください"
 
 
@@ -52,8 +54,7 @@ def _build_deps() -> App:
     client = build_client(s.anthropic_api_key)
 
     def process(texts, today):
-        calendar = Calendar.from_refresh_token(s.google_client_id, s.google_client_secret,
-                                               s.google_refresh_token, s.calendar_id)
+        calendar = Calendar.from_service_account(s.google_service_account_json, s.calendar_id)
         deps = Deps(repo=repo, calendar=calendar, group_name=s.group_name,
                     extract=functools.partial(extract, client, s.claude_model))
         return process_batch(deps, texts, today)
@@ -63,7 +64,7 @@ def _build_deps() -> App:
 
 
 def _reset_caches() -> None:
-    """SSMの値を次回読み直す(トークン再登録後、デプロイし直さなくても効くように)。"""
+    """SSMの値を次回読み直す(鍵の再登録後、デプロイし直さなくても効くように)。"""
     from . import config
     config._cache = None
     _build_deps.cache_clear()
@@ -127,6 +128,11 @@ def worker_handler(event: dict, context) -> None:
         app.repo.delete_pending(pending)
         _reset_caches()
         app.line.push(app.settings.owner_user_id, AUTH_EXPIRED)
+        return
+    except CalendarAccessDenied:
+        log.exception("calendar not accessible")
+        app.repo.delete_pending(pending)
+        app.line.push(app.settings.owner_user_id, NO_CALENDAR_ACCESS)
         return
     except Exception:
         log.exception("processing failed")

@@ -121,3 +121,35 @@ def test_patch_clears_other_time_kind():
     cal.upsert("e1", {"start": {"dateTime": "2026-12-06T08:30:00", "timeZone": "Asia/Tokyo"}})
     body = [c for c in svc.ev.calls if c[0] == "patch"][-1][2]
     assert body["start"] == {"dateTime": "2026-12-06T08:30:00", "timeZone": "Asia/Tokyo", "date": None}
+
+
+def test_from_service_account_uses_calendar_scope(monkeypatch):
+    import google.oauth2.service_account as sa
+    import googleapiclient.discovery as disc
+    seen = {}
+
+    def fake_info(info, scopes):
+        seen["info"], seen["scopes"] = info, scopes
+        return "creds"
+
+    monkeypatch.setattr(sa.Credentials, "from_service_account_info", staticmethod(fake_info))
+    monkeypatch.setattr(disc, "build", lambda *a, **kw: ("svc", kw["credentials"]))
+    cal = Calendar.from_service_account('{"client_email": "bot@x.iam.gserviceaccount.com"}', "me@gmail.com")
+    assert seen["info"] == {"client_email": "bot@x.iam.gserviceaccount.com"}
+    assert seen["scopes"] == ["https://www.googleapis.com/auth/calendar.events"]
+    assert cal.service == ("svc", "creds") and cal.calendar_id == "me@gmail.com"
+
+
+def test_insert_without_calendar_access_raises_access_error():
+    from shobodan_bot.gcal_client import CalendarAccessDenied
+
+    class NoAccess(FakeEvents):
+        def insert(self, calendarId, body):
+            def run():
+                raise http_error(404)
+            return _Req(run)
+
+    svc = FakeService()
+    svc.ev = NoAccess()
+    with pytest.raises(CalendarAccessDenied):
+        Calendar(svc, "me@gmail.com").upsert(None, {"summary": "x"})

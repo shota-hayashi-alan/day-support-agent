@@ -199,3 +199,15 @@ def test_deadline_change_detaches_from_shared_rsvp(deps):
     assert new[0]["summary"] == "【要返信】Aの参加可否(12/3締切)"
     assert deps.repo.get_event("b").gcal_rsvp_event_id == "grs"
     assert deps.repo.get_event("a").gcal_rsvp_event_id not in (None, "grs")
+
+
+def test_calendar_access_denied_propagates(deps):
+    from shobodan_bot.gcal_client import CalendarAccessDenied
+
+    class Denied(FakeCalendar):
+        def upsert(self, event_id, body):
+            raise CalendarAccessDenied()
+    deps.calendar = Denied()
+    deps.extract = fixed(Extraction(True, [ex(title="A", date=date(2026, 12, 6))]))
+    with pytest.raises(CalendarAccessDenied):
+        process_batch(deps, [(NOW, "t")], TODAY)

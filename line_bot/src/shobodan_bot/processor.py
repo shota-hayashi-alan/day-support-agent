@@ -7,7 +7,7 @@ from datetime import date, datetime
 from typing import Callable
 
 from .extract import Extraction
-from .gcal_client import Calendar, GoogleAuthExpired, build_allday_body, build_event_body
+from .gcal_client import Calendar, CalendarAccessDenied, GoogleAuthExpired, build_allday_body, build_event_body
 from .model import (EventRecord, ExtractedEvent, hm, md, merge_event, new_record, normalize_year,
                     render_rsvp_description, render_rsvp_title, render_title)
 from .repo import Repo
@@ -93,7 +93,7 @@ def process_batch(deps: Deps, texts: list[tuple[datetime, str]], today: date) ->
         touched.append(t)
         try:
             _sync_event(deps, t)
-        except GoogleAuthExpired:
+        except (GoogleAuthExpired, CalendarAccessDenied):
             raise
         except Exception:
             log.exception("calendar sync failed: %s", rec.title)
@@ -103,7 +103,7 @@ def process_batch(deps: Deps, texts: list[tuple[datetime, str]], today: date) ->
     dirty: set[str] = set()
     try:
         dirty = _sync_rsvp(deps, [t.rec for t in ok], by_id)
-    except GoogleAuthExpired:
+    except (GoogleAuthExpired, CalendarAccessDenied):
         raise
     except Exception:
         log.exception("rsvp sync failed")

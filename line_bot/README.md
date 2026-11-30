@@ -39,7 +39,7 @@ Claudeの費用をさらに下げたいときは、デプロイ時の `ClaudeMod
 
 ## 初期設定
 
-必要なもの: AWSアカウント、LINEアカウント、Googleアカウント(既存の day-agent のカレンダー連携)、Anthropic APIキー、Mac に [AWS CLI](https://docs.aws.amazon.com/ja_jp/cli/latest/userguide/getting-started-install.html) と [AWS SAM CLI](https://docs.aws.amazon.com/ja_jp/serverless-application-model/latest/developerguide/install-sam-cli.html)。
+必要なもの: AWSアカウント、LINEアカウント、Googleアカウント、Anthropic APIキー、Mac に [AWS CLI](https://docs.aws.amazon.com/ja_jp/cli/latest/userguide/getting-started-install.html) と [AWS SAM CLI](https://docs.aws.amazon.com/ja_jp/serverless-application-model/latest/developerguide/install-sam-cli.html)。
 
 ### 1. LINE公式アカウントとMessaging APIチャネルを作る
 Messaging APIのチャネルは、LINE Developers から直接は作れません。先にLINE公式アカウントを作り、そこでMessaging APIを有効にします。
@@ -57,19 +57,22 @@ Messaging APIのチャネルは、LINE Developers から直接は作れません
    - 「Messaging API設定」の **チャネルアクセストークン(長期)**(「発行」を押して表示します)
 5. 「Messaging API設定」のQRコードを読み取って、Botを友だち追加します。
 
-### 2. Googleの認証情報を用意する
-既存の day-agent で `--sync-calendar` などを一度実行していれば、`data/token.json` があります。
+### 2. Googleのサービスアカウントを作り、カレンダーを共有する
+Botは「サービスアカウント」(Bot専用のGoogleアカウント)でカレンダーに書き込みます。
+ブラウザでのログインやトークンの期限切れはなく、Botが触れるのは共有したカレンダーだけです。
 
-1. [Google Cloud Console](https://console.cloud.google.com/) →「APIとサービス」→「OAuth同意画面」を開き、公開ステータスを **「本番環境」** にします。
-   「テスト」のままだと、リフレッシュトークンが7日で失効し、Botがカレンダーに書き込めなくなります。
-   本番にしたら、`data/token.json` を一度削除して day-agent で再認証し、新しいトークンを作ってください。
-2. `data/token.json` の中から次の3つを控えます。
-   - `client_id`
-   - `client_secret`
-   - `refresh_token`
-   ```bash
-   python3 -c "import json;d=json.load(open('data/token.json'));print(d['client_id']);print(d['refresh_token'])"
-   ```
+1. [Google Cloud Console](https://console.cloud.google.com/) でプロジェクトを選びます(既存の「My First Project」などで可)。
+2. 「APIとサービス」→「ライブラリ」で **Google Calendar API** を検索し、「有効にする」を押します(有効なら不要)。
+3. 「IAMと管理」→「サービスアカウント」→「サービスアカウントを作成」を押します。
+   - 名前は例「shobodan-bot」にします。
+   - 「権限」と「アクセス権」の画面は何も設定せず、「完了」を押します。
+4. 作ったサービスアカウントを開き、「キー」タブ →「キーを追加」→「新しい鍵を作成」→「JSON」を選びます。JSONファイルがダウンロードされます。
+   **このファイルはパスワードと同じです。** 人に送ったり、リポジトリに入れたりしないでください。
+5. サービスアカウントのメールアドレス(`shobodan-bot@プロジェクトID.iam.gserviceaccount.com` のような形)をコピーします。
+6. [Googleカレンダー](https://calendar.google.com/) の設定 → 左の「マイカレンダーの設定」で登録先のカレンダーを選びます →「特定のユーザーまたはグループと共有する」→「ユーザーやグループを追加」の順に進みます。
+   - 5のメールアドレスを入れます。
+   - 権限は **「予定の変更」** にします。
+7. 同じ画面の下の「カレンダーの統合」にある **カレンダーID** を控えます(メインのカレンダーならGmailアドレスです)。
 
 ### 3. Anthropic APIキーを作る
 [Claude Console](https://platform.claude.com/) でAPIキーを作成し、少額のクレジットを入れておきます。
@@ -78,11 +81,16 @@ Messaging APIのチャネルは、LINE Developers から直接は作れません
 リージョンは東京(`ap-northeast-1`)を想定しています。値はシェルの履歴に残らないよう、`read -s` で入力します。
 ```bash
 export AWS_REGION=ap-northeast-1
-for name in line/channel_secret line/access_token anthropic/api_key google/client_id google/client_secret google/refresh_token; do
+for name in line/channel_secret line/access_token anthropic/api_key; do
   read -rs -p "$name: " v; echo
   aws ssm put-parameter --name "/shobodan-bot/$name" --type SecureString --value "$v" --overwrite
 done
 ```
+サービスアカウントの鍵は、ダウンロードしたJSONファイルをそのまま登録します(パスは自分のファイルに読み替えてください)。
+```bash
+aws ssm put-parameter --name /shobodan-bot/google/service_account_json --type SecureString --value file://$HOME/Downloads/鍵ファイル名.json --overwrite
+```
+登録できたら、ダウンロードしたJSONファイルは削除して構いません。
 
 ### 5. デプロイする
 ```bash
@@ -95,7 +103,7 @@ sam deploy --guided
 - AWS Region: `ap-northeast-1`
 - `OwnerLineUserId`: 手順1-4の「あなたのユーザーID」
 - `LineGroupName`: 消防団のLINEグループ名(例 `○○分団`)
-- `CalendarId`: `primary` のまま(別のカレンダーに入れたいなら、そのカレンダーID)
+- `CalendarId`: 手順2-7のカレンダーID(メインのカレンダーならGmailアドレス)
 - `ClaudeModel`: `claude-opus-5-5` のまま
 - 「ReceiverFunction has no authentication. Is this okay?」には `y` で答えます。LINEの署名で検証しているので問題ありません。
 - それ以外は既定値のままで構いません。2回目以降は `sam build && sam deploy` だけで済みます。
@@ -128,15 +136,15 @@ AWSコンソール →「Billing and Cost Management」→「予算(Budgets)」�
 - 読み間違いがあったら、カレンダー上で直してください。ただし説明欄は次の続報で作り直されます。直したい内容を書いた訂正のメッセージをBotに送るのが確実です。
 - カレンダーで予定を消すと、そのイベントは以後更新されません。
 
-## Googleトークンの再登録
-Botから「⚠️ Googleの再認証が必要です」と届いたら、トークンが失効しています。
-1. Macで `data/token.json` を削除し、day-agent を実行して再認証します(例: `day-agent --sync-calendar`)。
-2. 新しい `refresh_token` を登録し直します。
-   ```bash
-   read -rs -p "refresh_token: " v; echo
-   aws ssm put-parameter --name /shobodan-bot/google/refresh_token --type SecureString --value "$v" --overwrite
-   ```
-3. 失敗した連絡をもう一度Botに転送します。再認証エラーの時点で設定の読み直しが予約されているので、デプロイし直す必要はありません。
+## サービスアカウント鍵の再登録
+Botから「⚠️ Googleの認証に失敗しました」と届いたら、鍵が削除または無効化されています。
+1. 手順2-4と同じ手順で新しいJSON鍵を作ります。
+2. 手順4の `put-parameter` コマンドで登録し直します。
+3. 失敗した連絡をもう一度Botに転送します。デプロイし直す必要はありません。
+
+「⚠️ Googleカレンダーにアクセスできません」と届いたら、次の2点を確認してください。
+- 手順2-6のカレンダー共有が「予定の変更」になっているか
+- デプロイ時の `CalendarId` が正しいか
 
 ## 開発
 ```bash
