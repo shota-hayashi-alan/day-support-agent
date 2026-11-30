@@ -78,11 +78,11 @@ Botは「サービスアカウント」(Bot専用のGoogleアカウント)でカ
 [Claude Console](https://platform.claude.com/) でAPIキーを作成し、少額のクレジットを入れておきます。
 
 ### 4. AWSに秘密情報を登録する(SSMパラメータストア)
-リージョンは、AWSアカウント(プロジェクト)に設定されているものを使います。以下の例は `ap-southeast-2`(シドニー)です。東京など別のリージョンなら読み替えてください。値はシェルの履歴に残らないよう、`read -s` で入力します。
+リージョンは、AWSアカウント(プロジェクト)に設定されているものを使います。以下の例は `ap-southeast-2`(シドニー)です。東京など別のリージョンなら読み替えてください。値はシェルの履歴に残らないよう、`read -s` で入力します(Mac標準のzshの書き方です)。
 ```bash
 export AWS_REGION=ap-southeast-2
 for name in line/channel_secret line/access_token anthropic/api_key; do
-  read -rs -p "$name: " v; echo
+  read -rs "v?$name: "; echo
   aws ssm put-parameter --name "/shobodan-bot/$name" --type SecureString --value "$v" --overwrite
 done
 ```
@@ -154,5 +154,6 @@ uv run pytest
 ```
 実際のClaude APIでの読み取りを確認するには、`samples/` のサンプル連絡文を使います(APIキーが必要です)。
 ```bash
-ANTHROPIC_API_KEY=... uv run python scripts/try_extract.py samples/*.txt
+read -rs "ANTHROPIC_API_KEY?APIキー: "; export ANTHROPIC_API_KEY; echo
+uv run python scripts/try_extract.py samples/*.txt
 ```
